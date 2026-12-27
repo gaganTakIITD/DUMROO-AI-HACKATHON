@@ -13,7 +13,7 @@ import duckdb
 
 from minicdp import config
 from minicdp.drugs import generic_ingredients
-from minicdp.ingest import insert_rows, quote
+from minicdp.ingest import EXTRA, insert_rows, quote
 
 # A date or timestamp, taking the calendar date exactly as written (no time zone maths).
 _MACROS = r"""
@@ -22,6 +22,9 @@ CREATE MACRO real_date(x) AS CASE
         x, '\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?')
     THEN try_cast(left(x, 10) AS DATE) END;
 """
+
+# A unit is one short token such as "mg/dL" or "10*3/uL", never a sentence or a number.
+_IS_UNIT = r"regexp_full_match(unit, '\S{1,30}') AND regexp_matches(unit, '[A-Za-z%#]')"
 
 _CODE_SHAPE = {
     "conditions": r"\d{3,18}",  # SNOMED CT
@@ -34,9 +37,14 @@ def _audit(con: duckdb.DuckDBPyConnection, source: str, table: str, rule: str, w
     con.execute(f"INSERT INTO audit SELECT '{source}', line, '{rule}' FROM {table} WHERE {where}")
 
 
-def clean_patients(con: duckdb.DuckDBPyConnection, header: list[str], as_of: date) -> None:
+def _every_column(table: str) -> str:
+    """All columns as written, to recognise an exact repeat of a row."""
+    return ", ".join(quote(c) for c in (*config.REQUIRED_COLUMNS[table], EXTRA))
+
+
+def clean_patients(con: duckdb.DuckDBPyConnection, as_of: date) -> None:
     con.execute(_MACROS)
-    every_column = ", ".join(quote(c) for c in header)
+    every_column = _every_column("patients")
     con.execute(
         f"""
         CREATE TABLE p_checked AS
@@ -71,26 +79,34 @@ def clean_patients(con: duckdb.DuckDBPyConnection, header: list[str], as_of: dat
                                     GROUP BY SSN HAVING count(*) > 1)""",
     )  # fmt: skip
 
-    demographics = ", ".join(
-        f"CASE WHEN {column} IN ({', '.join(repr(v) for v in allowed)}) THEN {column} "
-        f"ELSE 'unknown' END AS {column.lower()}"
-        for column, allowed in config.ALLOWED_DEMOGRAPHICS.items()
-    )
+    # Demographics are matched ignoring case, spaces and common synonyms.
+    selected, unrecognised = [], []
+    for column, allowed in config.ALLOWED_DEMOGRAPHICS.items():
+        spelled = f"lower(regexp_replace({column}, '[ _-]', '', 'g'))"
+        options = {v.lower(): v for v in allowed} | config.DEMOGRAPHIC_SYNONYMS.get(column, {})
+        cases = " ".join(f"WHEN '{key}' THEN '{value}'" for key, value in options.items())
+        selected.append(f"CASE {spelled} {cases} ELSE 'unknown' END AS {column.lower()}")
+        keys = ", ".join(repr(key) for key in options)
+        unrecognised.append(f"{spelled} NOT IN ({keys})")
+    _audit(
+        con, "patients", "p_checked", "patient.unknown_value",
+        f"rule IS NULL AND ({' OR '.join(unrecognised)})",
+    )  # fmt: skip
     con.execute(
         f"""
         CREATE TABLE clean_patients AS
         SELECT Id AS patient_id, birth,
-               CASE WHEN death >= birth THEN death END AS death, {demographics}
+               CASE WHEN death >= birth THEN death END AS death, {", ".join(selected)}
         FROM p_checked WHERE rule IS NULL ORDER BY line
         """
     )
 
 
 def _check_events(
-    con: duckdb.DuckDBPyConnection, table: str, header: list[str], date_column: str, as_of: date
+    con: duckdb.DuckDBPyConnection, table: str, date_column: str, as_of: date
 ) -> None:
     """Build checked_<table>: rows that passed the rules shared by all three event files."""
-    every_column = ", ".join(quote(c) for c in header)
+    every_column = _every_column(table)
     con.execute(
         f"""
         CREATE TABLE judged AS
@@ -129,12 +145,12 @@ def _clean_stop(con: duckdb.DuckDBPyConnection, table: str) -> str:
     _audit(con, table, f"checked_{table}", "stop.invalid",
            "STOP IS NOT NULL AND real_date(STOP) IS NULL")  # fmt: skip
     _audit(con, table, f"checked_{table}", "stop.before_start",
-           "real_date(STOP) IS NOT NULL AND STOP < START")  # fmt: skip
-    return "CASE WHEN STOP >= START THEN real_date(STOP) END"
+           "real_date(STOP) < event_date")  # fmt: skip
+    return "CASE WHEN real_date(STOP) >= event_date THEN real_date(STOP) END"
 
 
-def clean_conditions(con: duckdb.DuckDBPyConnection, header: list[str], as_of: date) -> None:
-    _check_events(con, "conditions", header, "START", as_of)
+def clean_conditions(con: duckdb.DuckDBPyConnection, as_of: date) -> None:
+    _check_events(con, "conditions", "START", as_of)
     stop = _clean_stop(con, "conditions")
     con.execute(
         f"""
@@ -146,8 +162,8 @@ def clean_conditions(con: duckdb.DuckDBPyConnection, header: list[str], as_of: d
     )
 
 
-def clean_medications(con: duckdb.DuckDBPyConnection, header: list[str], as_of: date) -> None:
-    _check_events(con, "medications", header, "START", as_of)
+def clean_medications(con: duckdb.DuckDBPyConnection, as_of: date) -> None:
+    _check_events(con, "medications", "START", as_of)
     stop = _clean_stop(con, "medications")
     _audit(
         con, "medications", "checked_medications", "med.same_start",
@@ -157,6 +173,14 @@ def clean_medications(con: duckdb.DuckDBPyConnection, header: list[str], as_of: 
 
     # Generic names are worked out once per distinct description.
     con.execute("CREATE TABLE drug_names (description VARCHAR, generic_name VARCHAR)")
+    con.execute(
+        """
+        CREATE TABLE drug_usage AS
+        SELECT CODE AS code, DESCRIPTION AS description,
+               count(DISTINCT PATIENT) AS patients
+        FROM checked_medications GROUP BY CODE, DESCRIPTION
+        """
+    )
     con.execute("CREATE TABLE drug_ingredient (generic_name VARCHAR, ingredient VARCHAR)")
     descriptions = con.execute(
         "SELECT DISTINCT DESCRIPTION FROM checked_medications WHERE DESCRIPTION IS NOT NULL"
@@ -205,8 +229,8 @@ def _load_lab_rules(con: duckdb.DuckDBPyConnection) -> None:
     insert_rows(con, "alias", list(config.UNIT_ALIASES.items()))
 
 
-def clean_observations(con: duckdb.DuckDBPyConnection, header: list[str], as_of: date) -> None:
-    _check_events(con, "observations", header, "DATE", as_of)
+def clean_observations(con: duckdb.DuckDBPyConnection, as_of: date) -> None:
+    _check_events(con, "observations", "DATE", as_of)
     _load_lab_rules(con)
     negatives = ", ".join(repr(c) for c in config.MAY_BE_NEGATIVE)
 
@@ -225,7 +249,7 @@ def clean_observations(con: duckdb.DuckDBPyConnection, header: list[str], as_of:
         usual AS (
             SELECT CODE, unit FROM (
                 SELECT CODE, unit, count(*) AS n FROM typed
-                WHERE is_numeric AND unit IS NOT NULL GROUP BY CODE, unit)
+                WHERE is_numeric AND {_IS_UNIT} GROUP BY CODE, unit)
             QUALIFY row_number() OVER (PARTITION BY CODE ORDER BY n DESC, unit) = 1),
         targeted AS (
             SELECT t.*, l.low, l.high, l.mislabel, coalesce(l.unit, u.unit) AS target,

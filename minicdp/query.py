@@ -22,7 +22,8 @@ HISTORY = "query_history.txt"
 
 REFUSAL = (
     f"Refused: the answer could point to individuals. Groups under {MIN_COHORT} patients, and "
-    f"groups within {MIN_COHORT} patients of one already released, are not reported."
+    f"groups that would isolate fewer than {MIN_COHORT} when combined with earlier answers, "
+    "are not reported."
 )
 
 
@@ -110,12 +111,12 @@ def matching_patients(con: duckdb.DuckDBPyConnection, query: CohortQuery) -> set
 
 
 class Ledger:
-    """The patient groups already released, to stop answers being subtracted from each other.
+    """What has been released, so that answers cannot be combined to single anyone out.
 
-    "Query-set overlap control": if a new group differs from a released one by 1 to
-    MIN_COHORT - 1 patients, the two counts together would expose that handful, so the new
-    one is refused. Asking the same group again is fine. The whole population counts as
-    released from the start, so "everyone except three people" is refused too.
+    The released groups cut the population into cells: patients no released answer tells
+    apart. Anything obtained by adding and subtracting answers is made of whole cells. So a
+    new group is released only if every cell it creates still holds at least MIN_COHORT
+    patients, however many queries came before. Repeating a released query changes nothing.
     """
 
     def __init__(self, con: duckdb.DuckDBPyConnection, path: Path) -> None:
@@ -125,17 +126,23 @@ class Ledger:
         self._lock = threading.Lock()
 
     def _released(self) -> list[int]:
-        everyone = (1 << len(self._bit)) - 1
         if not self._path.exists():
-            return [everyone]
-        return [everyone] + [int(line, 16) for line in self._path.read_text().split()]
+            return []
+        return [int(line, 16) for line in self._path.read_text().split()]
+
+    @staticmethod
+    def _split(cells: list[int], group: int) -> list[int]:
+        return [part for cell in cells for part in (cell & group, cell & ~group) if part]
 
     def release(self, members: set[str]) -> bool:
         """Record the group and return True, or return False if it must not be reported."""
         group = sum(self._bit[key] for key in members)
         with self._lock:
             released = self._released()
-            if any(0 < (group ^ other).bit_count() < MIN_COHORT for other in released):
+            cells = [(1 << len(self._bit)) - 1]  # everyone
+            for earlier in released:
+                cells = self._split(cells, earlier)
+            if any(part.bit_count() < MIN_COHORT for part in self._split(cells, group)):
                 return False
             if group not in released:
                 with self._path.open("a") as handle:

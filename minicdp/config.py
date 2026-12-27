@@ -35,6 +35,14 @@ ALLOWED_DEMOGRAPHICS = {
     "ETHNICITY": ("hispanic", "nonhispanic"),
 }
 
+DEMOGRAPHIC_SYNONYMS = {
+    "GENDER": {"female": "F", "male": "M"},
+    "ETHNICITY": {"nothispanic": "nonhispanic"},
+}
+
+# Free text longer than this is a note or a waveform, not a category, and is removed.
+MAX_TEXT_LENGTH = 200
+
 # ---------------------------------------------------------------- lab units
 
 # Two spellings of the same unit. These apply to every test.
@@ -107,6 +115,8 @@ RULES: dict[str, tuple[str, str]] = {
     "patient.bad_birthdate": ("reject", "Birth date blank, not real, in the future or 130+ years"),
     "patient.bad_deathdate": ("repair", "Death date not real or before birth; blanked"),
     "patient.shared_ssn": ("flag", "SSN also on another patient; kept as separate people"),
+    "patient.unknown_value": ("repair", "Unrecognised sex, race or ethnicity; set to unknown"),
+    "row.identifier_in_code": ("reject", "Code column holds a patient identifier"),
     "row.malformed": ("reject", "Wrong number of columns or unreadable text"),
     "row.empty_line": ("remove", "Empty line"),
     "row.duplicate": ("remove", "Exact repeat of an earlier row"),
@@ -131,7 +141,7 @@ RULES: dict[str, tuple[str, str]] = {
     "obs.unit_renamed": ("repair", "Unit respelled to the test's unit (same size)"),
     "obs.unit_mislabelled": ("repair", "Labelled unit gives an impossible value; rescaled"),
     "obs.conflicting": ("flag", "Same patient, test and time with different values; all kept"),
-    "obs.text_suppressed": ("repair", f"Text shared by under {MIN_COHORT} patients; removed"),
+    "obs.text_suppressed": ("repair", f"Long, or shared by under {MIN_COHORT} patients; removed"),
     "text.name_suppressed": ("repair", f"Name used for under {MIN_COHORT} patients; removed"),
     "text.identifier": ("repair", "Text contained a patient identifier; removed"),
 }

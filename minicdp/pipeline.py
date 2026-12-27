@@ -17,24 +17,27 @@ from pathlib import Path
 import duckdb
 
 from minicdp import clean, config, ingest
-from minicdp.privacy import PSEUDONYM, Identifiers, Pseudonymizer, load_key
+from minicdp.privacy import (
+    PSEUDONYM,
+    Identifiers,
+    Pseudonymizer,
+    collect_identifiers,
+    load_key,
+)
 from minicdp.query import HISTORY
 
 DATABASE = "clinical.duckdb"
 
-# Free-text columns that survive into the dataset: (staging table, column, rule, rarity check).
-# Rare text is where identifying notes hide, so it must be shared by MIN_COHORT patients.
+# Text columns that survive into the dataset: (table, column, rule for rare values if any,
+# whether a lone plain name such as "White" counts as an identifier there).
 _TEXT_COLUMNS = (
-    ("clean_observations", "value_text", "obs.text_suppressed", True),
-    ("clean_observations", "test_name", "text.name_suppressed", True),
-    ("clean_conditions", "description", "text.name_suppressed", True),
-    ("clean_medications", "generic_name", "text.name_suppressed", False),
+    ("observations", "value_text", "obs.text_suppressed", True),
+    ("observations", "test_name", "text.name_suppressed", True),
+    ("observations", "unit", None, False),  # shape already checked; units stay with values
+    ("conditions", "description", "text.name_suppressed", True),
 )
-_SOURCE = {
-    "clean_observations": "observations",
-    "clean_conditions": "conditions",
-    "clean_medications": "medications",
-}
+_FREE_TEXT = {column for _, column, _, plain in _TEXT_COLUMNS if plain}
+_EVENT_TABLES = ("conditions", "medications", "observations")
 
 
 class LeakError(Exception):
@@ -51,32 +54,148 @@ def _age(event: str, birth: str) -> str:
     return f"least(year({event}) - year({birth}) - ({before_birthday})::INTEGER, {config.AGE_CAP})"
 
 
+def _strings(con: duckdb.DuckDBPyConnection, sql: str) -> list[str]:
+    return [value for (value,) in con.execute(sql).fetchall() if value is not None]
+
+
+def _flag(con: duckdb.DuckDBPyConnection, values: list[str]) -> str:
+    """Put values in the `flagged` table and return a subquery over them."""
+    con.execute("CREATE OR REPLACE TABLE flagged (value VARCHAR)")
+    ingest.insert_rows(con, "flagged", [(v,) for v in values])
+    return "(SELECT value FROM flagged)"
+
+
+def _screen_codes(con: duckdb.DuckDBPyConnection, identifiers: Identifiers) -> None:
+    """Drop rows whose code is really an identifier (e.g. an SSN typed into CODE).
+
+    A code used by many patients is vocabulary, whatever it happens to look like.
+    """
+    for table in _EVENT_TABLES:
+        rare = _strings(
+            con,
+            f"SELECT code FROM clean_{table} GROUP BY code "
+            f"HAVING count(DISTINCT patient_id) < {config.MIN_COHORT}",
+        )
+        hits = [c for c in rare if identifiers.found_in(c, plain_names=False)]
+        condition = f"code IN {_flag(con, hits)}"
+        con.execute(
+            f"INSERT INTO audit SELECT '{table}', line, 'row.identifier_in_code' "
+            f"FROM clean_{table} WHERE {condition}"
+        )
+        con.execute(f"DELETE FROM clean_{table} WHERE {condition}")
+
+
 def _screen_text(con: duckdb.DuckDBPyConnection, identifiers: Identifiers) -> None:
-    con.execute("CREATE TABLE flagged (value VARCHAR)")
-    for table, column, rule, must_be_common in _TEXT_COLUMNS:
-        con.execute("DELETE FROM flagged")
-        values = con.execute(
-            f"SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL"
-        ).fetchall()
-        hits = [(v,) for (v,) in values if identifiers.found_in(v)]
-        ingest.insert_rows(con, "flagged", hits)
-        checks = [("text.identifier", f"{column} IN (SELECT value FROM flagged)")]
-        if must_be_common:
-            checks.append(
-                (rule, f"""(code, {column}) IN (
-                     SELECT (code, {column}) FROM {table} WHERE {column} IS NOT NULL
-                     GROUP BY code, {column}
-                     HAVING count(DISTINCT patient_id) < {config.MIN_COHORT})""")
-            )  # fmt: skip
-        for rule_id, condition in checks:
+    """Blank text that holds an identifier, is long, or is too rare to be a category."""
+    for table, column, rare_rule, plain_names in _TEXT_COLUMNS:
+        values = _strings(
+            con,
+            f"SELECT DISTINCT {column} FROM clean_{table} "
+            f"WHERE length({column}) <= {config.MAX_TEXT_LENGTH}",
+        )
+        hits = [v for v in values if identifiers.found_in(v, plain_names)]
+        rare = f"""length({column}) > {config.MAX_TEXT_LENGTH} OR (code, {column}) IN (
+            SELECT (code, {column}) FROM clean_{table} WHERE {column} IS NOT NULL
+            GROUP BY code, {column}
+            HAVING count(DISTINCT patient_id) < {config.MIN_COHORT})"""
+        checks = [("text.identifier", f"{column} IN {_flag(con, hits)}")]
+        if rare_rule:
+            checks.append((rare_rule, f"{column} IS NOT NULL AND ({rare})"))
+        for rule, condition in checks:
             con.execute(
-                f"INSERT INTO audit SELECT '{_SOURCE[table]}', line, '{rule_id}' "
-                f"FROM {table} WHERE {condition}"
+                f"INSERT INTO audit SELECT '{table}', line, '{rule}' "
+                f"FROM clean_{table} WHERE {condition}"
             )
-            con.execute(f"UPDATE {table} SET {column} = NULL WHERE {condition}")
+            con.execute(f"UPDATE clean_{table} SET {column} = NULL WHERE {condition}")
+
+
+def _screen_drugs(con: duckdb.DuckDBPyConnection, identifiers: Identifiers) -> None:
+    """Keep only ingredients that enough patients take and that are not identifiers.
+
+    This is done per ingredient, not per description, so every query that could be answered
+    (10 or more patients) still finds all of its patients.
+    """
+    common = set(
+        _strings(
+            con,
+            f"""SELECT ingredient FROM clean_medications
+                JOIN drug_ingredient USING (generic_name) GROUP BY ingredient
+                HAVING count(DISTINCT patient_id) >= {config.MIN_COHORT}""",
+        )
+    )
+    parts: dict[str, list[str]] = {}
+    for generic, ingredient in con.execute(
+        "SELECT generic_name, ingredient FROM drug_ingredient ORDER BY 1, 2"
+    ).fetchall():
+        parts.setdefault(generic, []).append(ingredient)
+
+    renamed: list[tuple[str, str | None, str]] = []
+    kept: set[tuple[str | None, str]] = set()
+    for generic, ingredients in parts.items():
+        unsafe = [i for i in ingredients if identifiers.found_in(i, plain_names=False)]
+        keep = [i for i in ingredients if i in common and i not in unsafe]
+        new_name = " / ".join(keep) or None
+        kept.update((new_name, i) for i in keep)
+        if new_name != generic:
+            rule = "text.identifier" if unsafe else "text.name_suppressed"
+            renamed.append((generic, new_name, rule))
+
+    con.execute("CREATE TABLE renamed (old VARCHAR, new VARCHAR, rule VARCHAR)")
+    ingest.insert_rows(con, "renamed", renamed)
     con.execute(
-        "DELETE FROM drug_ingredient WHERE generic_name NOT IN "
-        "(SELECT generic_name FROM clean_medications WHERE generic_name IS NOT NULL)"
+        "INSERT INTO audit SELECT 'medications', line, rule "
+        "FROM clean_medications JOIN renamed ON generic_name = old"
+    )
+    con.execute("UPDATE clean_medications SET generic_name = new FROM renamed "
+                "WHERE generic_name = old")  # fmt: skip
+    con.execute("DELETE FROM drug_ingredient")
+    ingest.insert_rows(con, "drug_ingredient", sorted(kept))
+
+
+def _drug_review(con: duckdb.DuckDBPyConnection, identifiers: Identifiers) -> list[tuple]:
+    """(code, description, generic name) for a person to check.
+
+    A description used by fewer than MIN_COHORT patients is free text we cannot vouch for,
+    so only its code is listed.
+    """
+    rows = con.execute(
+        f"""
+        SELECT u.code,
+               CASE WHEN u.patients >= {config.MIN_COHORT} THEN u.description END,
+               CASE WHEN u.patients >= {config.MIN_COHORT} THEN n.generic_name END
+        FROM drug_usage u LEFT JOIN drug_names n USING (description) ORDER BY 3, 2, 1
+        """
+    ).fetchall()
+    safe = []
+    for code, description, generic in rows:
+        if description and identifiers.found_in(description, plain_names=False):
+            description = generic = None
+        safe.append((code, description, generic))
+    return safe
+
+
+def _squeeze_late_dates(con: duckdb.DuckDBPyConnection) -> None:
+    """A record spanning 100 years says "over 90" however ages are capped.
+
+    So a patient's days after their 90th birthday are renumbered one day apart from that
+    birthday. Order and same-day relations are unchanged, so no "later day" answer moves.
+    """
+    days = " UNION ".join(
+        f"SELECT patient_id, {column} AS day, birth FROM clean_{table}"
+        for table, column in (
+            ("conditions", "start_date"), ("conditions", "stop_date"),
+            ("medications", "start_date"), ("medications", "stop_date"),
+            ("observations", "obs_date"),
+        )
+    )  # fmt: skip
+    con.execute(
+        f"""
+        CREATE TABLE late AS
+        SELECT patient_id, day,
+               (birth + INTERVAL {config.AGE_CAP} YEAR)::DATE
+               + (dense_rank() OVER (PARTITION BY patient_id ORDER BY day))::INTEGER AS shown
+        FROM ({days}) WHERE day >= (birth + INTERVAL {config.AGE_CAP} YEAR)::DATE
+        """
     )
 
 
@@ -113,31 +232,34 @@ def _deidentify(con: duckdb.DuckDBPyConnection, names: Pseudonymizer) -> None:
         FROM person ORDER BY patient_key
         """
     )
+    _squeeze_late_dates(con)
     joins = "JOIN person p USING (patient_id) LEFT JOIN encounter e USING (encounter_id)"
-    con.execute(
-        f"""
-        CREATE TABLE release_condition AS
-        SELECT patient_key, encounter_key, code, description,
-               start_date + days AS start_date, stop_date + days AS stop_date,
-               {_age("start_date", "birth")} AS age_at_start
-        FROM clean_conditions {joins} ORDER BY patient_key, start_date, code
-        """
-    )
-    con.execute(
-        f"""
-        CREATE TABLE release_medication AS
-        SELECT patient_key, encounter_key, code, generic_name,
-               start_date + days AS start_date, stop_date + days AS stop_date,
-               {_age("start_date", "birth")} AS age_at_start
-        FROM clean_medications {joins} ORDER BY patient_key, start_date, code
-        """
-    )
+    for table, name, columns in (
+        ("conditions", "condition", "code, description"),
+        ("medications", "medication", "code, generic_name"),
+    ):
+        con.execute(
+            f"""
+            CREATE TABLE release_{name} AS
+            SELECT patient_key, encounter_key, {columns},
+                   coalesce(a.shown, start_date) + days AS start_date,
+                   coalesce(b.shown, stop_date) + days AS stop_date,
+                   {_age("start_date", "birth")} AS age_at_start
+            FROM clean_{table} c {joins}
+            LEFT JOIN late a ON a.patient_id = c.patient_id AND a.day = c.start_date
+            LEFT JOIN late b ON b.patient_id = c.patient_id AND b.day = c.stop_date
+            ORDER BY patient_key, start_date, code
+            """
+        )
     con.execute(
         f"""
         CREATE TABLE release_observation AS
-        SELECT patient_key, encounter_key, code, test_name, obs_date + days AS obs_date,
+        SELECT patient_key, encounter_key, code, test_name,
+               coalesce(a.shown, obs_date) + days AS obs_date,
                {_age("obs_date", "birth")} AS age_at_obs, value_num, value_text, unit
-        FROM clean_observations {joins} ORDER BY code, patient_key, obs_date
+        FROM clean_observations c {joins}
+        LEFT JOIN late a ON a.patient_id = c.patient_id AND a.day = c.obs_date
+        ORDER BY code, patient_key, obs_date
         """
     )
     con.execute("CREATE TABLE release_drug_ingredient AS SELECT * FROM drug_ingredient")
@@ -146,34 +268,39 @@ def _deidentify(con: duckdb.DuckDBPyConnection, names: Pseudonymizer) -> None:
 _RELEASED = ("patient", "condition", "medication", "observation", "drug_ingredient")
 
 
-def _released_texts(con: duckdb.DuckDBPyConnection) -> list[str]:
-    """Every distinct string in the released tables. Made-up ids are checked by shape.
+def _check_leaks(
+    con: duckdb.DuckDBPyConnection, identifiers: Identifiers, drug_rows: list[tuple]
+) -> None:
+    """The last gate: search everything about to be written for identifiers.
 
-    Demographics are skipped: they can only hold values from a fixed list, and a patient
-    called "White" or "Black" must not make that list look like a leak.
+    Made-up ids are checked by shape. Demographics can only hold values from a fixed list.
     """
-    texts: list[str] = []
     for table in _RELEASED:
-        columns = con.execute(
+        columns = _strings(
+            con,
             "SELECT column_name FROM information_schema.columns "
-            "WHERE table_name = ? AND data_type = 'VARCHAR'",
-            [f"release_{table}"],
-        ).fetchall()
-        for (column,) in columns:
-            if column.upper() in config.ALLOWED_DEMOGRAPHICS or column == "sex":
+            f"WHERE table_name = 'release_{table}' AND data_type = 'VARCHAR'",
+        )
+        for column in columns:
+            if column in ("sex", "race", "ethnicity"):
                 continue
-            values = [
-                v
-                for (v,) in con.execute(
-                    f"SELECT DISTINCT {column} FROM release_{table} WHERE {column} IS NOT NULL"
-                ).fetchall()
-            ]
-            if column.endswith("_key"):
-                if not all(PSEUDONYM.fullmatch(v) for v in values):
-                    raise LeakError(f"release_{table}.{column} holds something that is not a key")
+            source = f"FROM release_{table} WHERE {column} IS NOT NULL"
+            if column == "code":  # as in _screen_codes: only rare codes can be identifiers
+                values = _strings(
+                    con,
+                    f"SELECT code {source} GROUP BY code "
+                    f"HAVING count(DISTINCT patient_key) < {config.MIN_COHORT}",
+                )
             else:
-                texts.extend(values)
-    return texts
+                values = _strings(con, f"SELECT DISTINCT {column} {source}")
+            if column.endswith("_key"):
+                bad = sum(not PSEUDONYM.fullmatch(v) for v in values)
+            else:
+                bad = sum(identifiers.found_in(v, column in _FREE_TEXT) for v in values)
+            if bad:
+                raise LeakError(f"{bad} value(s) in {table}.{column} contain an identifier")
+    if any(identifiers.found_in(v, plain_names=False) for row in drug_rows for v in row[1:] if v):
+        raise LeakError("drug_names.csv would contain an identifier")
 
 
 def _publish(con: duckdb.DuckDBPyConnection, path: Path) -> None:
@@ -248,29 +375,22 @@ def build(data_dir: Path, out_dir: Path, key_file: Path, as_of: date | None = No
             con.execute("CREATE TABLE audit (source VARCHAR, line BIGINT, rule VARCHAR)")
             con.execute("CREATE TABLE rules (rule VARCHAR, action VARCHAR, why VARCHAR)")
             ingest.insert_rows(con, "rules", [(r, *v) for r, v in config.RULES.items()])
-            headers = ingest.load(con, data_dir, Path(scratch))
-            blanks = ingest.blank_counts(con, headers)
-            clean.clean_patients(con, headers["patients"], as_of)
-            clean.clean_conditions(con, headers["conditions"], as_of)
-            clean.clean_medications(con, headers["medications"], as_of)
-            clean.clean_observations(con, headers["observations"], as_of)
+            loaded = ingest.load(con, data_dir, Path(scratch))
+            clean.clean_patients(con, as_of)
+            clean.clean_conditions(con, as_of)
+            clean.clean_medications(con, as_of)
+            clean.clean_observations(con, as_of)
 
-            identifiers = Identifiers(con)
+            identifiers = collect_identifiers(con, loaded.rejected_patient_lines)
+            _screen_codes(con, identifiers)
             _screen_text(con, identifiers)
+            _screen_drugs(con, identifiers)
             _deidentify(con, names)
 
-            report = _report(con, blanks, as_of)
+            report = _report(con, loaded.blank_fields, as_of)
             markdown = _report_markdown(report)
-            drug_rows = con.execute(
-                "SELECT description, generic_name FROM drug_names ORDER BY 2, 1"
-            ).fetchall()
-            drug_rows = [r for r in drug_rows if not identifiers.found_in(r[0])]
-
-            # Last gate: look for identifiers in everything about to be written.
-            texts = _released_texts(con)
-            texts += [value for row in drug_rows for value in row if value]
-            if leaked := identifiers.leaks(texts):
-                raise LeakError(f"{leaked} output value(s) contain a patient identifier")
+            drug_rows = _drug_review(con, identifiers)
+            _check_leaks(con, identifiers, drug_rows)
 
             staging = out_dir / (DATABASE + ".building")
             _publish(con, staging)
@@ -279,7 +399,7 @@ def build(data_dir: Path, out_dir: Path, key_file: Path, as_of: date | None = No
             (out_dir / HISTORY).unlink(missing_ok=True)
             with (out_dir / "drug_names.csv").open("w", newline="") as handle:
                 writer = csv.writer(handle)
-                writer.writerow(["source_description", "generic_name"])
+                writer.writerow(["code", "source_description", "generic_name"])
                 writer.writerows(drug_rows)
             con.execute(
                 "COPY (SELECT a.source || '.csv' AS file, a.line, a.rule, r.action, r.why "

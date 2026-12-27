@@ -38,12 +38,12 @@ _FORM_WORDS = frozenset(
     "oral tablet capsule injection injectable solution suspension topical cream transdermal "
     "patch system inhalant inhalation inhaler mucosal spray prefilled syringe pen injector "
     "auto-injector drug implant intrauterine vaginal ring chewable extended delayed release "
-    "metered dose dry powder".split()
+    "metered dose dry powder er xr xl sr ir dr cr".split()
 )
 _SALTS = frozenset(
     "hydrochloride hydrocholoride sulfate sodium potassium citrate bitartrate succinate "
     "maleate hydrobromide bromide monohydrate besylate acetate tartrate mesylate porcine modified "
-    "macrocrystals".split()
+    "macrocrystals hcl hbr".split()
 )
 # "sodium chloride" or "ferrous sulfate" are the drug itself: never cut these down to the ion.
 _IONS = frozenset("sodium potassium calcium magnesium ferrous ferric zinc".split())

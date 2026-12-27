@@ -9,38 +9,51 @@
 | Birth date | Dropped. Each record carries the age on its date, 90 meaning 90+ |
 | Death date | Dropped. Only "deceased: yes/no" |
 | Every other date | Shifted 1–365 days into the past, the same for all of one patient's records |
+| Dates after a 90th birthday | Renumbered one day apart, so the record span cannot show "101" |
 | Payer, costs, reason text | Dropped (not needed to count patients) |
-| Free text | Kept only if at least 10 patients share it and it holds no identifier |
+| Text results and test or diagnosis names | Kept only if short, shared by 10+ patients and free of identifiers |
+| Drug names | An ingredient is kept only if 10+ patients take it |
+| Units | Must be a single unit-like token |
 
 Ages are worked out from true dates **before** shifting. Shifting moves leap days, so an age
 recomputed afterwards can be a year wrong on a birthday. So the research answer is the same for
 every key, and there is a test for it.
 
-Before publishing, every text value in the output is searched for the raw names, IDs and
-addresses. One hit and nothing is published.
+IDs are recognised however they are punctuated; names and addresses as whole words. Everything
+about to be published is searched again, and one hit publishes nothing. **This cannot know**
+people who are not in `patients.csv`, nicknames or initials. The 10-patient rule is the backstop.
 
 ## Several queries that together reveal one person
 
-The attack: ask for a group, ask for the same group minus one trait, and subtract.
+The attack: ask for overlapping groups and add or subtract the counts until one person is left.
+Checking pairs of queries is not enough: with A, A+X, A+Y and A+X+Y, every pair can differ by
+10 or more while `A − AX − AY + AXY = 3`.
 
-**What is built.** The platform remembers which patient sets it has released. A new set that
-differs from any of them by 1–9 patients (in either direction) is refused. Repeating a released
-query is fine, and the whole population counts as released from the start. This covers any pair
-of queries, however they are phrased: `> 5.7` against `> 5.8`, or with and without a drug.
-The idea is *query-set overlap control* (Dobkin, Jones and Lipton, 1979), a defence against
-Denning's "tracker" attacks. Also: no date filters, coarse age bands, lab thresholds to one
-decimal, one identical refusal message, and a rounded-down catalogue.
+**What is built.** The released groups cut the population into *cells*: patients that no released
+answer tells apart. Anything obtained by adding and subtracting answers is made of whole cells.
+So a new group is released only if every cell it creates still has at least 10 patients. That
+holds for any number of queries, however they are phrased. Repeating a query is always fine.
+The idea descends from *query-set overlap control* (Dobkin, Jones and Lipton, 1979), a defence
+against Denning's "tracker" attacks. Also: no date filters, coarse age bands, lab thresholds to
+one decimal, one identical refusal message, and a catalogue with rounded counts.
+
+**What it costs.** Each answer cuts the cells finer, so later queries are refused more often,
+and whoever asks first wins. This is a built-in query budget. It also refuses a large count if
+fewer than 10 of everyone else are left over. The data owner, who holds the raw files, can
+still check such a number with `minicdp verify`, which labels it as not for researchers.
 
 **What it does not stop.**
 
-- **Three or more queries.** A + B − C can isolate a person even when every pair differs by 10
-  or more. Checking all combinations exactly is intractable. I would add noise to every count
-  (differential privacy) with a budget per researcher, the only guarantee that holds against any
-  number of queries and outside knowledge. I left it out because it makes the answer inexact.
-- **Refusals as hints.** A refusal says "small, or close to something released".
-- **Order.** Whoever asks first gets the answer. A curious user could block a colleague's query.
-- **Releases.** History resets on each rebuild. Two builds of changing data could be compared,
-  so a real service would keep history across releases and log every query with who asked.
+- **Shared traits.** If all 10 people in a cell have a condition, knowing someone is in the
+  cell reveals it.
+- **Outside knowledge.** Someone who knows 9 of the 10 learns about the tenth.
+- **Refusals as hints**, and the rounded catalogue counts give ranges.
+- **Releases.** History resets on each rebuild. A real service would keep it across releases
+  and log every query with who asked.
+
+The guarantee that survives outside knowledge is differential privacy: noise in every count and
+a budget per researcher. I would add it for real data. I left it out because the brief wants an
+exact answer.
 
 ## The dataset itself
 

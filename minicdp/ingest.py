@@ -1,21 +1,32 @@
-"""Load the four CSV files into an in-memory staging area, exactly as written."""
+"""Load the four CSV files into an in-memory staging area."""
 
 from __future__ import annotations
 
 import csv
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import duckdb
 
 from minicdp.config import REQUIRED_COLUMNS
 
+EXTRA = "_extra"  # any other columns, folded into one so they still count for duplicates
+
 
 class InputError(Exception):
     """The data folder does not have the expected layout."""
 
 
+@dataclass
+class Loaded:
+    """What ingestion learned besides the rows themselves."""
+
+    blank_fields: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Unreadable patient lines: they may hold names and IDs that must still be screened for.
+    rejected_patient_lines: list[str] = field(default_factory=list)
+
+
 def quote(name: str) -> str:
-    """Quote a SQL identifier taken from a file header."""
     return '"' + name.replace('"', '""') + '"'
 
 
@@ -35,24 +46,27 @@ def read_header(path: Path, table: str) -> list[str]:
     missing = [c for c in REQUIRED_COLUMNS[table] if c not in header]
     if missing:
         raise InputError(f"{path.name} is missing columns: {', '.join(missing)}")
+    repeated = [c for c in REQUIRED_COLUMNS[table] if header.count(c) > 1]
+    if repeated:
+        raise InputError(f"{path.name} has columns more than once: {', '.join(repeated)}")
     return header
 
 
-def prepare(path: Path, scratch: Path) -> tuple[Path, int, list[int]]:
+def prepare(path: Path, scratch: Path) -> tuple[Path, int, set[int]]:
     """Count lines, note empty ones, and make line endings uniform.
 
     A file mixing "\\n" and "\\r\\n" (rows appended from another system) cannot be parsed
     as is, so it is rewritten into the private scratch folder, which is deleted afterwards.
     """
     total = crlf = unterminated = 0
-    empty: list[int] = []
+    empty: set[int] = set()
     with path.open("rb") as handle:
         for line in handle:
             total += 1
             crlf += line.endswith(b"\r\n")
             unterminated += not line.endswith(b"\n")
             if not line.rstrip(b"\r\n"):
-                empty.append(total)
+                empty.add(total)
     if 0 < crlf < total - unterminated:
         uniform = scratch / path.name
         with path.open("rb") as source, uniform.open("wb") as target:
@@ -61,79 +75,102 @@ def prepare(path: Path, scratch: Path) -> tuple[Path, int, list[int]]:
     return path, total, empty
 
 
-def load(con: duckdb.DuckDBPyConnection, data_dir: Path, scratch: Path) -> dict[str, list[str]]:
-    """Create raw_<table> with a `line` column; record unreadable lines in the audit table.
+def record_starts(path: Path) -> list[tuple[int, bool]]:
+    """(first line, is empty) of each record after the header.
 
-    Line numbers count the header as line 1. Every line of each file must end up loaded,
-    rejected or noted as empty; otherwise the run stops. Returns each table's header.
+    Only needed when a quoted field spans several lines, so record 5 is no longer line 5.
     """
-    headers = {}
+    csv.field_size_limit(100_000_000)
+    with path.open(newline="", encoding="utf-8-sig", errors="replace") as handle:
+        reader = csv.reader(handle)
+        next(reader, None)
+        records, start = [], reader.line_num + 1
+        for row in reader:
+            records.append((start, not row))
+            start = reader.line_num + 1
+    return records
+
+
+def _load_table(
+    con: duckdb.DuckDBPyConnection, table: str, data_dir: Path, scratch: Path, loaded: Loaded
+) -> None:
+    source = data_dir / f"{table}.csv"
+    header = read_header(source, table)
+    path, total, empty = prepare(source, scratch)
+    # Columns are read by position, so odd header names can never clash with ours.
+    positions = [f"c{i}" for i in range(len(header))]
+    columns = ", ".join(f"'{c}': 'VARCHAR'" for c in positions)
+    con.execute(
+        f"""
+        CREATE TABLE stage AS SELECT * FROM read_csv(
+            ?, columns = {{{columns}}}, header = true, delim = ',', quote = '"',
+            escape = '"', auto_detect = false, store_rejects = true)
+        """,
+        [str(path)],
+    )
+    if table == "patients":
+        rows = con.execute("SELECT DISTINCT csv_line FROM reject_errors").fetchall()
+        loaded.rejected_patient_lines = [line for (line,) in rows if line]
+    rejected = {n for (n,) in con.execute("SELECT line FROM reject_errors").fetchall()}
+    con.execute("DELETE FROM reject_errors")
+    con.execute("DELETE FROM reject_scans")
+
+    breaks = " + ".join(
+        f"coalesce(length({c}) - length(replace({c}, chr(10), '')), 0)" for c in positions
+    )
+    blanks = ", ".join(f"count(*) - count(nullif(trim({c}), ''))" for c in positions)
+    row = con.execute(f"SELECT count(*), coalesce(sum({breaks}), 0), {blanks} FROM stage")
+    good, inside_fields, *blank = row.fetchone() or (0, 0)
+    loaded.blank_fields[table] = {c: n for c, n in zip(header, blank, strict=True) if n}
+
+    # Every line must be a header, a kept row, a rejected row, empty, or part of a field.
+    # The reader numbers records; that equals the line number unless a field spans lines.
+    starts = record_starts(path) if inside_fields else None
+    if starts is not None:
+        empty = {number for number, (_, is_empty) in enumerate(starts, start=2) if is_empty}
+    unexplained = total - 1 - good - len(rejected) - len(empty) - inside_fields
+    if unexplained:
+        raise InputError(
+            f"{table}.csv: {unexplained} line(s) cannot be accounted for, most likely an "
+            "unbalanced quote swallowing later lines. Nothing was published."
+        )
+    line_of = {n: start for n, (start, _) in enumerate(starts or [], start=2)}
+    for rule, numbers in (("row.malformed", rejected), ("row.empty_line", empty)):
+        insert_rows(con, "audit", [(table, line_of.get(n, n), rule) for n in sorted(numbers)])
+
+    con.execute("CREATE TABLE skipped (line BIGINT)")
+    insert_rows(con, "skipped", [(n,) for n in rejected | empty])
+    con.execute("CREATE TABLE translate (record BIGINT, line BIGINT)")
+    insert_rows(con, "translate", list(line_of.items()))
+
+    wanted = REQUIRED_COLUMNS[table]
+    named = [f"nullif(trim(c{header.index(c)}), '') AS {quote(c)}" for c in wanted]
+    others = [
+        f"coalesce({p}, '')" for p, c in zip(positions, header, strict=True) if c not in wanted
+    ]
+    extra = f"concat_ws(chr(31), {', '.join(others)})" if others else "''"
+    con.execute(
+        f"""
+        CREATE TABLE raw_{table} AS
+        WITH good AS (
+                SELECT row_number() OVER () AS n, {", ".join(named)}, {extra} AS {EXTRA}
+                FROM stage),
+             records AS (
+                SELECT record, row_number() OVER (ORDER BY record) AS n
+                FROM range(2, 2 + {good} + (SELECT count(*) FROM skipped)) AS r(record)
+                WHERE record NOT IN (SELECT line FROM skipped))
+        SELECT coalesce(t.line, records.record) AS line, good.* EXCLUDE (n)
+        FROM good JOIN records USING (n) LEFT JOIN translate t USING (record)
+        ORDER BY line
+        """
+    )
+    for leftover in ("stage", "skipped", "translate"):
+        con.execute(f"DROP TABLE {leftover}")
+
+
+def load(con: duckdb.DuckDBPyConnection, data_dir: Path, scratch: Path) -> Loaded:
+    """Create raw_<table> (line number + columns as written, trimmed, blank = NULL)."""
+    loaded = Loaded()
     for table in REQUIRED_COLUMNS:
-        source = data_dir / f"{table}.csv"
-        header = read_header(source, table)
-        headers[table] = header
-        path, total, empty = prepare(source, scratch)
-        columns = ", ".join("'" + c.replace("'", "''") + "': 'VARCHAR'" for c in header)
-        con.execute(
-            f"""
-            CREATE TABLE stage AS SELECT * FROM read_csv(
-                ?, columns = {{{columns}}}, header = true, delim = ',', quote = '"',
-                escape = '"', auto_detect = false, store_rejects = true)
-            """,
-            [str(path)],
-        )
-        con.execute("CREATE TABLE bad AS SELECT DISTINCT line FROM reject_errors")
-        con.execute("DELETE FROM reject_errors")
-        con.execute("DELETE FROM reject_scans")
-        con.execute("INSERT INTO audit SELECT ?, line, 'row.malformed' FROM bad", [table])
-        con.execute("CREATE TABLE empty (line BIGINT)")
-        insert_rows(con, "empty", [(n,) for n in empty])
-        con.execute("INSERT INTO audit SELECT ?, line, 'row.empty_line' FROM empty", [table])
-
-        breaks = " + ".join(
-            f"coalesce(length({quote(c)}) - length(replace({quote(c)}, chr(10), '')), 0)"
-            for c in header
-        )
-        row = con.execute(
-            f"SELECT count(*), coalesce(sum({breaks}), 0), (SELECT count(*) FROM bad) FROM stage"
-        ).fetchone()
-        assert row is not None
-        loaded, inside_fields, rejected = row
-        unexplained = total - 1 - loaded - rejected - len(empty) - inside_fields
-        if unexplained:
-            raise InputError(
-                f"{table}.csv: {unexplained} line(s) cannot be accounted for, most likely an "
-                "unbalanced quote swallowing later lines. Nothing was published."
-            )
-
-        # Trim every field and treat blank text as NULL.
-        cleaned = ", ".join(f"nullif(trim({quote(c)}), '') AS {quote(c)}" for c in header)
-        con.execute(
-            f"""
-            CREATE TABLE raw_{table} AS
-            WITH good AS (SELECT row_number() OVER () AS n, {cleaned} FROM stage),
-                 skipped AS (SELECT line FROM bad UNION SELECT line FROM empty),
-                 lines AS (
-                    SELECT line, row_number() OVER (ORDER BY line) AS n
-                    FROM range(2, 2 + {loaded} + (SELECT count(*) FROM skipped)) AS r(line)
-                    WHERE line NOT IN (SELECT line FROM skipped))
-            SELECT lines.line, good.* EXCLUDE (n) FROM good JOIN lines USING (n)
-            ORDER BY lines.line
-            """
-        )
-        for leftover in ("stage", "bad", "empty"):
-            con.execute(f"DROP TABLE {leftover}")
-    return headers
-
-
-def blank_counts(
-    con: duckdb.DuckDBPyConnection, headers: dict[str, list[str]]
-) -> dict[str, dict[str, int]]:
-    """Blank fields per column, for the report."""
-    result: dict[str, dict[str, int]] = {}
-    for table, header in headers.items():
-        counts = ", ".join(f"count(*) - count({quote(c)})" for c in header)
-        row = con.execute(f"SELECT {counts} FROM raw_{table}").fetchone()
-        assert row is not None
-        result[table] = {c: n for c, n in zip(header, row, strict=True) if n}
-    return result
+        _load_table(con, table, data_dir, scratch, loaded)
+    return loaded

@@ -12,7 +12,7 @@ Needs Python 3.10+.
 
 The first run creates `.venv` and installs three libraries (DuckDB, FastAPI, Uvicorn). It then
 builds the dataset, answers the research question, and re-derives the answer from the raw files
-with separate code. About 30 seconds on 1.9 million rows. Any folder with the same layout works.
+with separate code. About 20 seconds on 1.9 million rows. Any folder with the same layout works.
 
 On Windows: `python -m venv .venv`, `.venv\Scripts\pip install -e .`, then
 `.venv\Scripts\minicdp run --data DIR`.
@@ -24,7 +24,7 @@ On Windows: `python -m venv .venv`, `.venv\Scripts\pip install -e .`, then
 | `clinical.duckdb` | The de-identified dataset |
 | `audit_log.csv` | Every row rejected, removed, repaired or flagged: file, line, rule, reason |
 | `report.md`, `report.json` | Rows affected by each rule, blank fields per column |
-| `drug_names.csv` | Every drug description and the generic name given to it, for human review |
+| `drug_names.csv` | Drug descriptions and the generic names given to them, for human review |
 | `query_history.txt` | Patient groups already released (see [privacy](docs/PRIVACY.md)) |
 
 `.secrets/pseudonym.key` is created on first run. It drives the made-up IDs and date shifts: keep
@@ -36,6 +36,10 @@ it to get the same IDs next time, and never give it to researchers (or set `MINI
 .venv/bin/minicdp ask queries/research_question.json
 .venv/bin/minicdp serve      # HTTP API, interactive docs at http://127.0.0.1:8000/docs
 ```
+
+`minicdp verify query.json --data DIR` answers any new question and double-checks it. It is for
+the data owner, who already holds the raw files: it shows a count of 10 or more even when a
+researcher would be refused it, and says so. Counts under 10 are never shown.
 
 A query is a list of criteria that must all hold:
 
@@ -78,14 +82,15 @@ read, 1,479,160 kept.
 | Keep same patient + drug + start rows | They differ in stop or cost, so are not repeats | 17,003 |
 | Keep conflicting results from one instant | Cannot tell which is right; "at least one" still works | 5,838 |
 | Remove text answers shared by fewer than 10 patients | Rare free text identifies people. All 2,144 ECG waveforms are unique, so biometric | 2,233 |
-| Remove names (of tests or diagnoses) used for fewer than 10 patients | The code stays, so nothing is lost for counting | 358 |
+| Remove names of tests, diagnoses and drug ingredients used for fewer than 10 patients | The code stays; no count of 10 or more changes | 773 |
 | Keep two patients who share an SSN separate | Different names and birth dates (7 pairs) | 14 |
 | Blank `STOP`, `ENCOUNTER`, `DEATHDATE` | Meaningful (ongoing, no visit, alive), so kept | — |
 
 Also enforced, with nothing to catch in the supplied data: blank or impossible dates, dates
 before birth, in the future or more than a year after death, unknown or blank patient, blank or
-non-numeric results, unknown units, impossible values, bad codes, malformed or empty lines,
-missing columns. All rules live in [`minicdp/config.py`](minicdp/config.py).
+non-numeric results, unknown units, impossible values, bad codes, identifiers typed into a code,
+malformed or empty lines, missing or repeated columns. Units, ranges and thresholds live in
+[`minicdp/config.py`](minicdp/config.py).
 
 Dates are stored as `YYYY-MM-DD`, using the calendar date as written. Drugs are stored as generic
 ingredient names. Each lab test has one unit.
@@ -104,6 +109,7 @@ ingredient names. Each lab test has one unit.
 | `api.py`, `cli.py` | Front ends |
 | `verify.py` | Independent re-derivation of an answer |
 
-Design, limits and AI log: [docs/DESIGN.md](docs/DESIGN.md).
+Design, limits and AI log, on one page: [docs/DESIGN.md](docs/DESIGN.md) ([PDF](docs/DESIGN.pdf)).
+Demo video (54 s): [demo/demo.mp4](demo/demo.mp4).
 
 Data: Coherent Data Set, MITRE, CC BY 4.0. No patient data is in this repository.

@@ -113,8 +113,8 @@ def test_age_is_taken_from_true_dates(make_build, tmp_path):
                     text=f"Testdrug{number} 1 MG Oral Tablet", code=str(number))  # fmt: skip
     built = make_build(folder)
     with built.connect() as con:
-        ages = dict(con.execute("SELECT generic_name, age_at_start FROM medication").fetchall())
-    assert [ages[f"testdrug{n}"] for n in range(100, 105)] == [age for *_, age in cases]
+        ages = dict(con.execute("SELECT code, age_at_start FROM medication").fetchall())
+    assert [ages[str(n)] for n in range(100, 105)] == [age for *_, age in cases]
 
 
 def test_same_day_test_does_not_count_as_after(make_build, tmp_path):
