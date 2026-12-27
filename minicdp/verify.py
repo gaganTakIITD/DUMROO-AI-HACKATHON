@@ -12,22 +12,28 @@ from __future__ import annotations
 
 import csv
 import operator
+import re
 from collections.abc import Iterator
 from datetime import date, timedelta
 from pathlib import Path
 
 from minicdp import config
+from minicdp.drugs import BRANDS  # a list of brand names is specification, like the ranges
 from minicdp.query import CohortQuery
+
+csv.field_size_limit(100_000_000)
 
 _OPS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
 
 
 def _rows(data_dir: Path, name: str) -> Iterator[dict[str, str]]:
-    """Readable rows with the right number of fields."""
+    """Readable single-line rows with the right number of fields."""
     path = data_dir / f"{name}.csv"
     with path.open(newline="", encoding="utf-8-sig", errors="replace") as handle:
         for row in csv.DictReader(handle):
-            if None not in row and not any(v is None or "\ufffd" in v for v in row.values()):
+            if None not in row and not any(
+                v is None or "\ufffd" in v or "\n" in v or "\r" in v for v in row.values()
+            ):
                 yield {key: value.strip() for key, value in row.items()}
 
 
@@ -42,6 +48,15 @@ def _years(born: date, on: date) -> int:
     return on.year - born.year - ((on.month, on.day) < (born.month, born.day))
 
 
+def _takes(description: str, name: str) -> bool:
+    """Does this drug description mean this ingredient? Matched on text and brand names."""
+    text = " ".join(re.sub(r"\bb[ -]?12\b", "b12", description.lower()).split())
+    return name in text or any(
+        name in ingredients and re.search(rf"(?<![a-z]){re.escape(brand)}(?![a-z])", text)
+        for brand, ingredients in BRANDS.items()
+    )
+
+
 def _patients(data_dir: Path, as_of: date) -> dict[str, tuple[date, date | None]]:
     """id -> (birth, death), leaving out patients whose rows cannot be trusted."""
     versions: dict[str, set[tuple]] = {}
@@ -52,7 +67,7 @@ def _patients(data_dir: Path, as_of: date) -> dict[str, tuple[date, date | None]
         row = dict(next(iter(rows)))
         born, died = _day(row["BIRTHDATE"]), _day(row["DEATHDATE"])
         if patient and len(rows) == 1 and born and born <= as_of and as_of.year - born.year <= 130:
-            found[patient] = (born, died if died and died >= born else None)
+            found[patient] = (born, died if died and born <= died <= as_of else None)
     return found
 
 
@@ -100,9 +115,16 @@ def independent_count(data_dir: Path, query: CohortQuery, as_of: date | None = N
     wanted = {d.name for d in query.drugs} | {x.after_first for x in query.labs if x.after_first}
     first: dict[str, dict[str, date]] = {name: {} for name in wanted}
     if wanted:
+        # A blank name is taken from other rows with the same code (same written rule).
+        by_code = {
+            r["CODE"]: r["DESCRIPTION"]
+            for r in _rows(data_dir, "medications")
+            if r["CODE"] and r["DESCRIPTION"]
+        }
         for patient, start, row in events("medications", "START"):
+            description = row["DESCRIPTION"] or by_code.get(row["CODE"], "")
             for name in wanted:
-                if name in row["DESCRIPTION"].lower():
+                if _takes(description, name):
                     first[name][patient] = min(start, first[name].get(patient, start))
     for drug in query.drugs:
         cohort &= {

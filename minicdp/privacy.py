@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import hashlib
 import hmac
 import os
@@ -15,6 +14,7 @@ import duckdb
 from minicdp import config
 
 KEY_ENV = "MINICDP_KEY"
+MIN_KEY_LENGTH = 32
 PSEUDONYM = re.compile(r"[PE][0-9a-f]{20}")
 _WORD = re.compile(r"[^\W_]+")  # punctuation, hyphens and underscores all separate words
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -28,6 +28,8 @@ def load_key(key_file: Path) -> bytes:
     researchers. Taken from $MINICDP_KEY if set, otherwise created once in key_file.
     """
     if value := os.environ.get(KEY_ENV):
+        if len(value) < MIN_KEY_LENGTH:
+            raise ValueError(f"{KEY_ENV} must be at least {MIN_KEY_LENGTH} characters")
         return value.encode()
     if not key_file.exists():
         key_file.parent.mkdir(parents=True, exist_ok=True)
@@ -35,7 +37,7 @@ def load_key(key_file: Path) -> bytes:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(secrets.token_hex(32))
     key = key_file.read_text(encoding="utf-8").strip()
-    if len(key) < 32:
+    if len(key) < MIN_KEY_LENGTH:
         raise ValueError(f"{key_file} is too short to be a key; delete it to make a new one")
     return key.encode()
 
@@ -142,7 +144,7 @@ def collect_identifiers(
     # treat every field as a possible id or name (except the demographic words).
     categories = {v.casefold() for values in config.ALLOWED_DEMOGRAPHICS.values() for v in values}
     for line in rejected_patient_lines:
-        for value in next(csv.reader([line]), []):
+        for value in (part.strip().strip('"') for part in re.split(r"[,\r\n]", line)):
             if value.casefold() not in categories:
                 found.add_id(value)
                 if not any(ch.isdigit() for ch in value) or value.isalnum():

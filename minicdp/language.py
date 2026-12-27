@@ -112,6 +112,7 @@ _CANNOT = re.compile(
     r"asian|hispanic|without|not|no|never|neither|nor|or|either|except|excluding|average|mean|"
     r"median|between|before|within|until|during|while|younger|dead|died|death|deceased|alive|list|"
     r"names?|how often|how long)\b|\b(aged?|ages) (under|below|less than)\b|\bunder (the )?age\b"
+    r"|\bmore than (once|one)\b|\bfirst (drug|medicine|medication|diagnosis)\b"
 )
 # Phrases that contain those words but are fine.
 _HARMLESS = re.compile(r"\bor (over|older|more|above|greater|higher)\b|\bwhite blood\b|\bno\. of\b")
@@ -388,8 +389,11 @@ def _check_nothing_lost(question: str, query: CohortQuery, catalogue: Catalogue)
         problems.append(f"I could not use the number {number:g} from your question.")
     asks_after = bool(re.search(r"\b(after|since|following|later|once)\b", question.lower()))
     has_after = any(x.after_first for x in query.labs)
-    if query.labs and asks_after != has_after:
-        problems.append("I am not sure which results must come after a drug; please reword.")
+    if asks_after != has_after:  # also "diagnosed after starting X", which has no lab
+        problems.append(
+            "I can only count lab results after a drug was started, not other sequences; "
+            "please reword."
+        )
     if not (query.diagnoses or query.drugs or query.labs):
         problems.append("I found no diagnosis, drug or lab result to count.")
     return problems

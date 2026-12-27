@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from minicdp.config import MIN_COHORT
 from minicdp.ingest import InputError
 from minicdp.language import Catalogue, ModelUnavailable, NotUnderstood, interpret
-from minicdp.pipeline import DATABASE, LeakError, build
+from minicdp.pipeline import DATABASE, AccountingError, LeakError, build
 from minicdp.query import (
     HISTORY,
     REFUSAL,
@@ -56,6 +56,10 @@ def _check(out_dir: Path, data_dir: Path, query: CohortQuery, as_of: date | None
     independent = independent_count(data_dir, query, as_of)
     agree = count == independent
     print(f"  pipeline answer:    {count}")
+    if independent < MIN_COHORT:  # a small count is never shown, whoever computed it
+        print(f"  independent answer: under {MIN_COHORT}  (raw CSVs, separate code)")
+        print("  MISMATCH: check audit_log.csv before using either number")
+        return 1
     print(f"  independent answer: {independent}  (raw CSVs, separate code)")
     print("  MATCH" if agree else "  MISMATCH: check audit_log.csv before using either number")
     return 0 if agree else 1
@@ -68,7 +72,9 @@ def _run(args: argparse.Namespace) -> int:
         print(f"  {name:13} read {t['read']:>10,}  kept {t['kept']:>10,}  dropped {t['dropped']:,}")
     print(f"Rules and counts: {args.out / 'report.md'}   Every row: {args.out / 'audit_log.csv'}")
     print("\nResearch question (queries/research_question.json):")
-    return _check(args.out, args.data, _load_query(args.query), args.as_of)
+    result = _check(args.out, args.data, _load_query(args.query), args.as_of)
+    # Refusing a small count is correct behaviour, not a failed run.
+    return 0 if result == 3 else result
 
 
 def _question(args: argparse.Namespace) -> int:
@@ -142,7 +148,14 @@ def main(argv: list[str] | None = None) -> int:
         patients = _ask(args.out, _load_query(args.query))
         print(REFUSAL if patients is None else f"{patients} patients")
         return 3 if patients is None else 0
-    except (InputError, LeakError, FileNotFoundError, ValueError, ValidationError) as error:
+    except (
+        InputError,
+        LeakError,
+        AccountingError,
+        FileNotFoundError,
+        ValueError,
+        ValidationError,
+    ) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     except duckdb.Error as error:

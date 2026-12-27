@@ -7,7 +7,7 @@ Dates are still the true dates here; shifting happens later, in privacy.py.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import duckdb
 
@@ -71,7 +71,8 @@ def clean_patients(con: duckdb.DuckDBPyConnection, as_of: date) -> None:
     )
     _audit(
         con, "patients", "p_checked", "patient.bad_deathdate",
-        "rule IS NULL AND DEATHDATE IS NOT NULL AND (death IS NULL OR death < birth)",
+        "rule IS NULL AND DEATHDATE IS NOT NULL "
+        f"AND (death IS NULL OR death < birth OR death > DATE '{as_of}')",
     )  # fmt: skip
     _audit(
         con, "patients", "p_checked", "patient.shared_ssn",
@@ -96,7 +97,8 @@ def clean_patients(con: duckdb.DuckDBPyConnection, as_of: date) -> None:
         f"""
         CREATE TABLE clean_patients AS
         SELECT Id AS patient_id, birth,
-               CASE WHEN death >= birth THEN death END AS death, {", ".join(selected)}
+               CASE WHEN death BETWEEN birth AND DATE '{as_of}' THEN death END AS death,
+               {", ".join(selected)}
         FROM p_checked WHERE rule IS NULL ORDER BY line
         """
     )
@@ -107,6 +109,10 @@ def _check_events(
 ) -> None:
     """Build checked_<table>: rows that passed the rules shared by all three event files."""
     every_column = _every_column(table)
+    # A drug is identified by its name, so a medication row may do without a code.
+    blank_code = "n.CODE IS NULL"
+    if table == "medications":
+        blank_code = "n.CODE IS NULL AND n.DESCRIPTION IS NULL"
     con.execute(
         f"""
         CREATE TABLE judged AS
@@ -120,7 +126,7 @@ def _check_events(
                 WHEN p.patient_id IS NULL AND n.PATIENT IN (SELECT Id FROM raw_patients)
                     THEN 'row.rejected_patient'
                 WHEN p.patient_id IS NULL THEN 'row.unknown_patient'
-                WHEN n.CODE IS NULL OR NOT regexp_full_match(n.CODE, '{_CODE_SHAPE[table]}')
+                WHEN ({blank_code}) OR NOT regexp_full_match(n.CODE, '{_CODE_SHAPE[table]}')
                     THEN 'row.bad_code'
                 WHEN real_date(n.{date_column}) IS NULL THEN 'row.bad_date'
                 WHEN real_date(n.{date_column}) < p.birth THEN 'row.before_birth'
@@ -140,18 +146,19 @@ def _check_events(
     _audit(con, table, f"checked_{table}", "row.after_death", "event_date > death")
 
 
-def _clean_stop(con: duckdb.DuckDBPyConnection, table: str) -> str:
+def _clean_stop(con: duckdb.DuckDBPyConnection, table: str, as_of: date) -> str:
     """Audit bad stop dates and return the SQL expression for a usable stop date."""
-    _audit(con, table, f"checked_{table}", "stop.invalid",
-           "STOP IS NOT NULL AND real_date(STOP) IS NULL")  # fmt: skip
+    latest = f"DATE '{as_of + timedelta(days=365)}'"  # planned end dates may be ahead
+    unusable = f"(real_date(STOP) IS NULL OR real_date(STOP) > {latest})"
+    _audit(con, table, f"checked_{table}", "stop.invalid", f"STOP IS NOT NULL AND {unusable}")
     _audit(con, table, f"checked_{table}", "stop.before_start",
            "real_date(STOP) < event_date")  # fmt: skip
-    return "CASE WHEN real_date(STOP) >= event_date THEN real_date(STOP) END"
+    return f"CASE WHEN real_date(STOP) BETWEEN event_date AND {latest} THEN real_date(STOP) END"
 
 
 def clean_conditions(con: duckdb.DuckDBPyConnection, as_of: date) -> None:
     _check_events(con, "conditions", "START", as_of)
-    stop = _clean_stop(con, "conditions")
+    stop = _clean_stop(con, "conditions", as_of)
     con.execute(
         f"""
         CREATE TABLE clean_conditions AS
@@ -164,12 +171,26 @@ def clean_conditions(con: duckdb.DuckDBPyConnection, as_of: date) -> None:
 
 def clean_medications(con: duckdb.DuckDBPyConnection, as_of: date) -> None:
     _check_events(con, "medications", "START", as_of)
-    stop = _clean_stop(con, "medications")
+    stop = _clean_stop(con, "medications", as_of)
     _audit(
         con, "medications", "checked_medications", "med.same_start",
         """(PATIENT, CODE, START) IN (SELECT (PATIENT, CODE, START) FROM checked_medications
                                       GROUP BY PATIENT, CODE, START HAVING count(*) > 1)""",
     )  # fmt: skip
+
+    # A blank name is taken from other rows with the same code.
+    named_codes = "SELECT CODE FROM checked_medications WHERE DESCRIPTION IS NOT NULL"
+    _audit(con, "medications", "checked_medications", "med.name_from_code",
+           f"DESCRIPTION IS NULL AND CODE IN ({named_codes})")  # fmt: skip
+    con.execute(
+        """
+        UPDATE checked_medications SET DESCRIPTION = usual.name
+        FROM (SELECT CODE AS code, mode(DESCRIPTION) AS name FROM checked_medications
+              WHERE DESCRIPTION IS NOT NULL GROUP BY CODE) AS usual
+        WHERE checked_medications.DESCRIPTION IS NULL AND checked_medications.CODE = usual.code
+        """
+    )
+    _audit(con, "medications", "checked_medications", "med.blank_code", "CODE IS NULL")
 
     # Generic names are worked out once per distinct description.
     con.execute("CREATE TABLE drug_names (description VARCHAR, generic_name VARCHAR)")

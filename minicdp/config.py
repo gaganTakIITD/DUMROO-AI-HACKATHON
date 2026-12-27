@@ -102,6 +102,9 @@ LABS: dict[str, Lab] = {
     "8867-4": Lab("/min", 10, 350),
 }  # fmt: skip
 
+# Units the rules above know about; never mistaken for a patient's name.
+KNOWN_UNITS = frozenset({lab.unit for lab in LABS.values()} | set(UNIT_ALIASES.values()))
+
 # Scores that may legitimately be below zero.
 MAY_BE_NEGATIVE = ("38265-5",)  # bone density T-score
 
@@ -116,9 +119,10 @@ RULES: dict[str, tuple[str, str]] = {
     "patient.bad_deathdate": ("repair", "Death date not real or before birth; blanked"),
     "patient.shared_ssn": ("flag", "SSN also on another patient; kept as separate people"),
     "patient.unknown_value": ("repair", "Unrecognised sex, race or ethnicity; set to unknown"),
-    "row.identifier_in_code": ("reject", "Code column holds a patient identifier"),
+    "row.identifier_in_code": ("reject", "Code or numeric value is a patient identifier"),
     "row.malformed": ("reject", "Wrong number of columns or unreadable text"),
     "row.empty_line": ("remove", "Empty line"),
+    "row.multiline": ("reject", "A quoted field spans lines, usually because of a stray quote"),
     "row.duplicate": ("remove", "Exact repeat of an earlier row"),
     "row.blank_patient": ("reject", "No patient on the row"),
     "row.unknown_patient": ("reject", "Patient is not in patients.csv"),
@@ -129,8 +133,10 @@ RULES: dict[str, tuple[str, str]] = {
     "row.future_date": ("reject", "Dated after the day the pipeline ran"),
     "row.long_after_death": ("reject", "Dated more than a year after death"),
     "row.after_death": ("flag", "Dated within a year after death (certificates, summaries)"),
-    "stop.invalid": ("repair", "Stop date not real; blanked"),
+    "stop.invalid": ("repair", "Stop date not real, or over a year ahead; blanked"),
     "stop.before_start": ("repair", "Stop is before start; stop blanked, start kept"),
+    "med.name_from_code": ("repair", "Blank drug name taken from other rows with the same code"),
+    "med.blank_code": ("flag", "No code, but the name says which drug; kept"),
     "med.same_start": ("flag", "Same patient, drug and start as another row; both kept"),
     "med.unmapped_drug": ("flag", "No generic name could be derived; kept without one"),
     "obs.blank_value": ("reject", "Result has no value"),
@@ -145,3 +151,21 @@ RULES: dict[str, tuple[str, str]] = {
     "text.name_suppressed": ("repair", f"Name used for under {MIN_COHORT} patients; removed"),
     "text.identifier": ("repair", "Text contained a patient identifier; removed"),
 }
+
+
+FILES = ("patients", "conditions", "medications", "observations")
+
+
+def files_for(rule: str) -> tuple[str, ...]:
+    """The files a rule is applied to, so the report can show "0 rows" as well as counts."""
+    if rule in ("row.malformed", "row.empty_line"):
+        return FILES
+    events = FILES[1:]
+    return {
+        "patient": FILES[:1],
+        "row": events,
+        "text": events,
+        "stop": ("conditions", "medications"),
+        "med": ("medications",),
+        "obs": ("observations",),
+    }[rule.split(".")[0]]

@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import duckdb
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from minicdp.config import MIN_COHORT
 
@@ -31,6 +31,15 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _clean_text(value: str) -> str:
+    """Refuse text that is not valid Unicode (a lone surrogate would crash the database)."""
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        raise ValueError("text must be valid Unicode") from None
+    return value
+
+
 class Drug(_Strict):
     name: str = Field(min_length=2, max_length=60, description="Generic ingredient, e.g. metformin")
     min_age_at_first: AgeBand = 0
@@ -38,7 +47,7 @@ class Drug(_Strict):
     @field_validator("name")
     @classmethod
     def lower_case(cls, value: str) -> str:
-        return value.strip().lower()
+        return _clean_text(value).strip().lower()
 
 
 class LabResult(_Strict):
@@ -59,13 +68,15 @@ class LabResult(_Strict):
     @field_validator("after_first")
     @classmethod
     def lower_case(cls, value: str | None) -> str | None:
-        return value.strip().lower() if value else None
+        return _clean_text(value).strip().lower() if value else None
 
 
 class CohortQuery(_Strict):
     """Patients who match every criterion."""
 
-    diagnoses: list[str] = Field(default_factory=list, max_length=MAX_CRITERIA)
+    diagnoses: list[Annotated[str, Field(max_length=40), AfterValidator(_clean_text)]] = Field(
+        default_factory=list, max_length=MAX_CRITERIA
+    )
     drugs: list[Drug] = Field(default_factory=list, max_length=MAX_CRITERIA)
     labs: list[LabResult] = Field(default_factory=list, max_length=MAX_CRITERIA)
 
@@ -167,7 +178,7 @@ _GROUPINGS = {
                        count(DISTINCT patient_key) AS patients
                 FROM first_exposure GROUP BY ingredient""",
     "labs": """SELECT code, max(test_name) AS name, count(DISTINCT patient_key) AS patients
-               FROM observation GROUP BY code""",
+               FROM observation WHERE value_num IS NOT NULL GROUP BY code""",
 }
 Grouping = Literal["diagnoses", "drugs", "labs"]
 

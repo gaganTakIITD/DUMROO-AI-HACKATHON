@@ -11,6 +11,7 @@ import duckdb
 from minicdp.config import REQUIRED_COLUMNS
 
 EXTRA = "_extra"  # any other columns, folded into one so they still count for duplicates
+csv.field_size_limit(100_000_000)  # one very long field must not crash the reader
 
 
 class InputError(Exception):
@@ -22,8 +23,9 @@ class Loaded:
     """What ingestion learned besides the rows themselves."""
 
     blank_fields: dict[str, dict[str, int]] = field(default_factory=dict)
-    # Unreadable patient lines: they may hold names and IDs that must still be screened for.
+    # Rejected patient lines: they may hold names and IDs that must still be screened for.
     rejected_patient_lines: list[str] = field(default_factory=list)
+    data_lines: dict[str, int] = field(default_factory=dict)  # lines after each header
 
 
 def quote(name: str) -> str:
@@ -149,11 +151,13 @@ def _load_table(
         f"coalesce({p}, '')" for p, c in zip(positions, header, strict=True) if c not in wanted
     ]
     extra = f"concat_ws(chr(31), {', '.join(others)})" if others else "''"
+    loaded.data_lines[table] = total - 1
     con.execute(
         f"""
-        CREATE TABLE raw_{table} AS
+        CREATE TABLE whole AS
         WITH good AS (
-                SELECT row_number() OVER () AS n, {", ".join(named)}, {extra} AS {EXTRA}
+                SELECT row_number() OVER () AS n, {", ".join(named)}, {extra} AS {EXTRA},
+                       {breaks} AS _breaks
                 FROM stage),
              records AS (
                 SELECT record, row_number() OVER (ORDER BY record) AS n
@@ -164,8 +168,35 @@ def _load_table(
         ORDER BY line
         """
     )
-    for leftover in ("stage", "skipped", "translate"):
+    _reject_multiline(con, table, loaded)
+    for leftover in ("stage", "skipped", "translate", "whole"):
         con.execute(f"DROP TABLE {leftover}")
+
+
+def _reject_multiline(con: duckdb.DuckDBPyConnection, table: str, loaded: Loaded) -> None:
+    """Keep single-line records; reject the rest and log each line they cover.
+
+    Two stray quotes make the reader swallow every row between them into one field. Such a
+    record looks well formed, so no record that spans lines can be trusted.
+    """
+    spanning = con.execute("SELECT line, _breaks FROM whole WHERE _breaks > 0").fetchall()
+    insert_rows(
+        con,
+        "audit",
+        [
+            (table, line + i, "row.multiline")
+            for line, breaks in spanning
+            for i in range(breaks + 1)
+        ],
+    )
+    if table == "patients" and spanning:
+        columns = ", ".join(quote(c) for c in (*REQUIRED_COLUMNS[table], EXTRA))
+        rows = con.execute(f"SELECT concat_ws(',', {columns}) FROM whole WHERE _breaks > 0")
+        loaded.rejected_patient_lines += [text for (text,) in rows.fetchall()]
+    con.execute(
+        f"CREATE TABLE raw_{table} AS SELECT * EXCLUDE (_breaks) FROM whole "
+        "WHERE _breaks = 0 ORDER BY line"
+    )
 
 
 def load(con: duckdb.DuckDBPyConnection, data_dir: Path, scratch: Path) -> Loaded:

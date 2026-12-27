@@ -33,7 +33,7 @@ DATABASE = "clinical.duckdb"
 _TEXT_COLUMNS = (
     ("observations", "value_text", "obs.text_suppressed", True),
     ("observations", "test_name", "text.name_suppressed", True),
-    ("observations", "unit", None, False),  # shape already checked; units stay with values
+    ("observations", "unit", None, True),  # shape already checked; units stay with values
     ("conditions", "description", "text.name_suppressed", True),
 )
 _FREE_TEXT = {column for _, column, _, plain in _TEXT_COLUMNS if plain}
@@ -42,6 +42,10 @@ _EVENT_TABLES = ("conditions", "medications", "observations")
 
 class LeakError(Exception):
     """An identifier reached an output. Nothing is published."""
+
+
+class AccountingError(Exception):
+    """A row is neither in the dataset nor in the audit log. Nothing is published."""
 
 
 def _age(event: str, birth: str) -> str:
@@ -84,6 +88,21 @@ def _screen_codes(con: duckdb.DuckDBPyConnection, identifiers: Identifiers) -> N
         )
         con.execute(f"DELETE FROM clean_{table} WHERE {condition}")
 
+    # An identifier typed as a number, e.g. an SSN without dashes in a value column.
+    large = con.execute(
+        "SELECT DISTINCT value_num FROM clean_observations "
+        "WHERE value_num >= 100000 AND value_num = floor(value_num)"
+    ).fetchall()
+    hits = [v for (v,) in large if identifiers.found_in(str(int(v)), plain_names=False)]
+    con.execute("CREATE OR REPLACE TABLE flagged_number (value DOUBLE)")
+    ingest.insert_rows(con, "flagged_number", [(v,) for v in hits])
+    condition = "value_num IN (SELECT value FROM flagged_number)"
+    con.execute(
+        "INSERT INTO audit SELECT 'observations', line, 'row.identifier_in_code' "
+        f"FROM clean_observations WHERE {condition}"
+    )
+    con.execute(f"DELETE FROM clean_observations WHERE {condition}")
+
 
 def _screen_text(con: duckdb.DuckDBPyConnection, identifiers: Identifiers) -> None:
     """Blank text that holds an identifier, is long, or is too rare to be a category."""
@@ -93,7 +112,12 @@ def _screen_text(con: duckdb.DuckDBPyConnection, identifiers: Identifiers) -> No
             f"SELECT DISTINCT {column} FROM clean_{table} "
             f"WHERE length({column}) <= {config.MAX_TEXT_LENGTH}",
         )
-        hits = [v for v in values if identifiers.found_in(v, plain_names)]
+        hits = [
+            v
+            for v in values
+            if not (column == "unit" and v in config.KNOWN_UNITS)
+            and identifiers.found_in(v, plain_names)
+        ]
         rare = f"""length({column}) > {config.MAX_TEXT_LENGTH} OR (code, {column}) IN (
             SELECT (code, {column}) FROM clean_{table} WHERE {column} IS NOT NULL
             GROUP BY code, {column}
@@ -293,6 +317,8 @@ def _check_leaks(
                 )
             else:
                 values = _strings(con, f"SELECT DISTINCT {column} {source}")
+                if column == "unit":
+                    values = [v for v in values if v not in config.KNOWN_UNITS]
             if column.endswith("_key"):
                 bad = sum(not PSEUDONYM.fullmatch(v) for v in values)
             else:
@@ -323,27 +349,87 @@ def _publish(con: duckdb.DuckDBPyConnection, path: Path) -> None:
     con.execute("DETACH published")
 
 
-def _report(con: duckdb.DuckDBPyConnection, blanks: dict[str, dict[str, int]], as_of: date) -> dict:
+def _normalisation(con: duckdb.DuckDBPyConnection) -> list[dict]:
+    """How many rows each rewrite touched. Nothing is dropped, so they are not audit rows."""
+
+    def row(sql: str) -> tuple:
+        found = con.execute(sql).fetchone()
+        assert found is not None
+        return found
+
+    done = []
+    for source, columns in (
+        ("conditions", ("START", "STOP")),
+        ("medications", ("START", "STOP")),
+        ("observations", ("DATE",)),
+    ):
+        timed = " OR ".join(f"length({c}) > 10" for c in columns)
+        (n,) = row(f"SELECT count(*) FROM raw_{source} WHERE {timed}")
+        done.append((source, "timestamp reduced to a calendar date (YYYY-MM-DD)", n))
+
+    (mapped, names) = row(
+        "SELECT count(generic_name), count(DISTINCT generic_name) FROM clean_medications"
+    )
+    (descriptions,) = row("SELECT count(DISTINCT description) FROM drug_usage")
+    what = f"drug description replaced by a generic name ({descriptions} into {names})"
+    done.append(("medications", what, mapped))
+
+    for source, columns in (
+        ("conditions", ("start_date", "stop_date")),
+        ("medications", ("start_date", "stop_date")),
+        ("observations", ("obs_date",)),
+    ):
+        moved = " OR ".join(
+            f"(patient_id, {c}) IN (SELECT (patient_id, day) FROM late)" for c in columns
+        )
+        (n, people) = row(
+            f"SELECT count(*), count(DISTINCT patient_id) FROM clean_{source} WHERE {moved}"
+        )
+        what = f"date after a 90th birthday renumbered, not only shifted ({people} patients)"
+        done.append((source, what, n))
+    return [{"source": s, "what": w, "rows": n} for s, w, n in done]
+
+
+def _report(con: duckdb.DuckDBPyConnection, loaded: ingest.Loaded, as_of: date) -> dict:
     def count(sql: str) -> int:
         row = con.execute(sql).fetchone()
         assert row is not None
         return row[0]
 
     tables = {}
-    for source in config.REQUIRED_COLUMNS:
+    for source in config.FILES:
         dropped = count(
             f"""SELECT count(DISTINCT line) FROM audit WHERE source = '{source}' AND rule IN
                 (SELECT rule FROM rules WHERE action IN ('reject', 'remove'))"""
         )
         kept = count(f"SELECT count(*) FROM clean_{source}")
-        tables[source] = {"read": kept + dropped, "kept": kept, "dropped": dropped}
-    rules = [
-        {"source": s, "rule": r, "action": config.RULES[r][0], "rows": n, "why": config.RULES[r][1]}
-        for s, r, n in con.execute(
-            "SELECT source, rule, count(*) FROM audit GROUP BY source, rule ORDER BY 1, 2"
+        # Counted from the file itself, not from kept + dropped, so a lost row shows up.
+        read = loaded.data_lines[source]
+        if read != kept + dropped:
+            raise AccountingError(
+                f"{source}.csv: {read} rows read, but {kept} kept and {dropped} logged as "
+                "dropped. Nothing was published."
+            )
+        tables[source] = {"read": read, "kept": kept, "dropped": dropped}
+    affected = {
+        (source, rule): n
+        for source, rule, n in con.execute(
+            "SELECT source, rule, count(*) FROM audit GROUP BY source, rule"
         ).fetchall()
-    ]
-    return {"as_of": as_of.isoformat(), "tables": tables, "rules": rules, "blank_fields": blanks}
+    }
+    rules = [
+        {"source": source, "rule": rule, "action": action,
+         "rows": affected.get((source, rule), 0), "why": why}
+        for rule, (action, why) in config.RULES.items()
+        for source in config.files_for(rule)
+    ]  # fmt: skip
+    return {
+        "as_of": as_of.isoformat(),
+        "tables": tables,
+        "rules": rules,
+        "normalisation": _normalisation(con),
+        "blank_fields": loaded.blank_fields,
+    }
 
 
 def _report_markdown(report: dict) -> str:
@@ -351,12 +437,24 @@ def _report_markdown(report: dict) -> str:
     lines += ["| file | read | kept | dropped |", "|---|---:|---:|---:|"]
     for name, t in report["tables"].items():
         lines.append(f"| {name}.csv | {t['read']:,} | {t['kept']:,} | {t['dropped']:,} |")
-    lines += ["", "## Rows affected by each rule", ""]
-    lines += ["| file | rule | action | rows | why |", "|---|---|---|---:|---|"]
+
+    # One line per rule, one column per file; "-" where a rule does not apply to a file.
+    by_rule: dict[str, dict[str, int]] = {}
     for r in report["rules"]:
-        lines.append(
-            f"| {r['source']} | {r['rule']} | {r['action']} | {r['rows']:,} | {r['why']} |"
-        )
+        by_rule.setdefault(r["rule"], {})[r["source"]] = r["rows"]
+    lines += ["", "## Rows affected by each rule (0 = checked, nothing found)", ""]
+    lines += ["| rule | action | " + " | ".join(config.FILES) + " | why |"]
+    lines += ["|---|---|" + "---:|" * len(config.FILES) + "---|"]
+    for rule, counts in by_rule.items():
+        action, why = config.RULES[rule]
+        cells = " | ".join(f"{counts[f]:,}" if f in counts else "-" for f in config.FILES)
+        lines.append(f"| {rule} | {action} | {cells} | {why} |")
+
+    lines += ["", "## Rows rewritten by normalisation", ""]
+    lines += ["| file | change | rows |", "|---|---|---:|"]
+    for n in report["normalisation"]:
+        lines.append(f"| {n['source']}.csv | {n['what']} | {n['rows']:,} |")
+
     lines += ["", "## Blank fields (kept unless a rule above says otherwise)", ""]
     lines += ["| file | column | blank |", "|---|---|---:|"]
     for name, columns in report["blank_fields"].items():
@@ -388,7 +486,7 @@ def build(data_dir: Path, out_dir: Path, key_file: Path, as_of: date | None = No
             _screen_drugs(con, identifiers)
             _deidentify(con, names)
 
-            report = _report(con, loaded.blank_fields, as_of)
+            report = _report(con, loaded, as_of)
             markdown = _report_markdown(report)
             drug_rows = _drug_review(con, identifiers)
             _check_leaks(con, identifiers, drug_rows)

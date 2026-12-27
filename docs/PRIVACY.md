@@ -9,7 +9,7 @@
 | Birth date | Dropped. Each record carries the age on its date, 90 meaning 90+ |
 | Death date | Dropped. Only "deceased: yes/no" |
 | Every other date | Shifted 1–365 days into the past, the same for all of one patient's records |
-| Dates after a 90th birthday | Renumbered one day apart, so the record span cannot show "101" |
+| Dates after a 90th birthday | Renumbered one day apart, keeping their order, so the record span cannot show "101". The one exception to "same shift for every date" |
 | Payer, costs, reason text | Dropped (not needed to count patients) |
 | Text results and test or diagnosis names | Kept only if short, shared by 10+ patients and free of identifiers |
 | Drug names | An ingredient is kept only if 10+ patients take it |
@@ -19,9 +19,11 @@ Ages are worked out from true dates **before** shifting. Shifting moves leap day
 recomputed afterwards can be a year wrong on a birthday. So the research answer is the same for
 every key, and there is a test for it.
 
-IDs are recognised however they are punctuated; names and addresses as whole words. Everything
-about to be published is searched again, and one hit publishes nothing. **This cannot know**
-people who are not in `patients.csv`, nicknames or initials. The 10-patient rule is the backstop.
+IDs are recognised however they are punctuated, also when typed as a number; names and street
+addresses as whole words. Everything about to be published is searched again, and one hit
+publishes nothing. **What is not searched for:** city and ZIP inside free text (their columns are
+dropped), people who are not in `patients.csv`, nicknames and initials. The 10-patient rule for
+free text is the backstop.
 
 ## Several queries that together reveal one person
 

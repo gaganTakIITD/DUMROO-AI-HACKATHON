@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from minicdp.config import MIN_COHORT
 from minicdp.language import (
@@ -37,6 +38,11 @@ class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=5, max_length=500)
 
+    @field_validator("question")
+    @classmethod
+    def valid_text(cls, value: str) -> str:
+        return value.encode("utf-8", "replace").decode()
+
 
 def create_app(database: Path, model: Model = ask_ollama) -> FastAPI:
     app = FastAPI(title="Mini Clinical Data Platform", version="1.0.0")
@@ -50,6 +56,17 @@ def create_app(database: Path, model: Model = ask_ollama) -> FastAPI:
             return len(matching_patients(cursor, query)) >= MIN_COHORT
 
         suggestions = examples(catalogue, shared)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_: Request, error: RequestValidationError) -> JSONResponse:
+        # Do not echo the input back: NaN or broken text cannot even be encoded (it was a 500).
+        def safe(value: object) -> str:
+            return str(value).encode("utf-8", "replace").decode()
+
+        detail = [
+            {"loc": [safe(p) for p in e["loc"]], "msg": safe(e["msg"])} for e in error.errors()
+        ]
+        return JSONResponse({"detail": detail}, status_code=422)
 
     @app.get("/", include_in_schema=False, response_class=HTMLResponse)
     def page() -> str:

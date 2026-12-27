@@ -7,15 +7,17 @@ Turns four raw patient CSVs into one private, queryable dataset. Dumroo Hackatho
 Needs Python 3.10+.
 
 ```sh
-./run.sh /path/to/coherent-clinical-data-csv
+./run.sh /path/to/coherent-clinical-data-csv        # Linux, macOS, WSL
+python run.py /path/to/coherent-clinical-data-csv   # any system, including Windows
 ```
 
 The first run creates `.venv` and installs three libraries (DuckDB, FastAPI, Uvicorn). It then
 builds the dataset, answers the research question, and re-derives the answer from the raw files
 with separate code. About 20 seconds on 1.9 million rows. Any folder with the same layout works.
 
-On Windows: `python -m venv .venv`, `.venv\Scripts\pip install -e .`, then
-`.venv\Scripts\minicdp run --data DIR`.
+Exit code 0 means the run succeeded (a refused small count is a success), 1 that the two
+implementations disagree, 2 that the input could not be used. On Windows the commands below are
+under `.venv\Scripts\` instead of `.venv/bin/`.
 
 If Windows says "An Application Control policy has blocked this file" (Smart App Control rejects
 new, unsigned libraries), install Python 3.13 and use older releases of the two compiled ones:
@@ -35,7 +37,7 @@ If it is still blocked, run it in WSL (Linux inside Windows) with `./run.sh`.
 |---|---|
 | `clinical.duckdb` | The de-identified dataset |
 | `audit_log.csv` | Every row rejected, removed, repaired or flagged: file, line, rule, reason |
-| `report.md`, `report.json` | Rows affected by each rule, blank fields per column |
+| `report.md`, `report.json` | Rows affected by each rule (0 = checked, nothing found), rows rewritten, blank fields |
 | `drug_names.csv` | Drug descriptions and the generic names given to them, for human review |
 | `query_history.txt` | Patient groups already released (see [privacy](docs/PRIVACY.md)) |
 
@@ -70,7 +72,8 @@ The model only proposes a query; plain code decides ([`language.py`](minicdp/lan
 `MINICDP_MODEL` picks another Ollama model; `OLLAMA_HOST` another address (questions are sent
 there, so keep it local).
 
-**How the model was chosen** (`python evals/run_eval.py MODEL...`, 56 questions, 4 CPU cores):
+**How the model was chosen** (`evals/run_eval.py`, run once for each question file in `evals/`:
+56 questions, 4 CPU cores):
 
 | Model | Answered correctly | Refused when it should | Wrong answers | Typical wait |
 |---|---:|---:|---:|---:|
@@ -104,7 +107,7 @@ A query is a list of criteria that must all hold:
 | Route | Returns |
 |---|---|
 | `POST /count` | `{"patients": n}`, or 403 with one fixed refusal message |
-| `GET /counts/diagnoses`, `/drugs`, `/labs` | A catalogue, counts rounded down to a multiple of 10 |
+| `GET /counts/diagnoses`, `/drugs`, `/labs` | A catalogue, counts rounded down to a multiple of 10. Only numeric tests are listed: text results cannot be queried by value |
 
 Nothing returns a row, and there is no free-form SQL.
 
@@ -135,11 +138,16 @@ read, 1,479,160 kept.
 | Remove names of tests, diagnoses and drug ingredients used for fewer than 10 patients | The code stays; no count of 10 or more changes | 773 |
 | Keep two patients who share an SSN separate | Different names and birth dates (7 pairs) | 14 |
 | Blank `STOP`, `ENCOUNTER`, `DEATHDATE` | Meaningful (ongoing, no visit, alive), so kept | — |
+| Timestamps → calendar date as written | One date format | 1,851,619 |
+| Drug descriptions → generic names | 164 descriptions into 97 names | 370,795 |
+| Renumber days after a 90th birthday | A 100-year record span would show the age. This is the one place dates move by more than the patient's offset | 269,004 (525 patients) |
 
 Also enforced, with nothing to catch in the supplied data: blank or impossible dates, dates
 before birth, in the future or more than a year after death, unknown or blank patient, blank or
-non-numeric results, unknown units, impossible values, bad codes, identifiers typed into a code,
-malformed or empty lines, missing or repeated columns. Units, ranges and thresholds live in
+non-numeric results, unknown units, impossible values, bad codes, identifiers typed into a code or
+value, impossible future death or stop dates, malformed or empty lines, rows joined together by
+stray quotes, missing or repeated columns. A medication row with no name takes it from other rows
+with the same code; one with no code is kept if its name says which drug it is. Units, ranges and thresholds live in
 [`minicdp/config.py`](minicdp/config.py).
 
 Dates are stored as `YYYY-MM-DD`, using the calendar date as written. Drugs are stored as generic
@@ -159,6 +167,7 @@ ingredient names. Each lab test has one unit.
 | `query.py` | Query model, counting, disclosure control |
 | `api.py`, `cli.py` | Front ends |
 | `verify.py` | Independent re-derivation of an answer |
+| `../run.py` | The one command: install, build, answer, check |
 
 Design, limits and AI log, on one page: [docs/DESIGN.md](docs/DESIGN.md) ([PDF](docs/DESIGN.pdf)).
 Demo video (54 s): [demo/demo.mp4](demo/demo.mp4).
