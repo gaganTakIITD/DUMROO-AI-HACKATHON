@@ -309,13 +309,14 @@ def _publish(con: duckdb.DuckDBPyConnection, path: Path) -> None:
     for table in _RELEASED:
         con.execute(f"CREATE TABLE published.{table} AS SELECT * FROM release_{table}")
     # Earliest exposure per patient and ingredient; ages only rise with time, so
-    # min(age_at_start) is the age on that first day.
+    # min(age_at_start) is the age on that first day. A table, not a view: views made
+    # through ATTACH do not resolve on every DuckDB version.
     con.execute(
         """
-        CREATE VIEW published.first_exposure AS
+        CREATE TABLE published.first_exposure AS
         SELECT patient_key, ingredient, min(start_date) AS first_date,
                min(age_at_start) AS age_at_first
-        FROM published.medication JOIN published.drug_ingredient USING (generic_name)
+        FROM release_medication JOIN release_drug_ingredient USING (generic_name)
         GROUP BY patient_key, ingredient
         """
     )
