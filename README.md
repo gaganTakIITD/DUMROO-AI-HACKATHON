@@ -43,6 +43,8 @@ ollama pull qwen3:4b-instruct-2507-q4_K_M          # 2.5 GB, once
 
 The page has two tabs: **Plain English**, and **Build a query** (dropdowns that write the JSON,
 which you can edit). The terminal command needs no page. JSON queries work without Ollama.
+The dropdowns and example buttons are built from the loaded data, so they fit any folder with
+the same layout.
 
 The model only proposes a query; plain code decides ([`language.py`](minicdp/language.py)):
 
@@ -55,6 +57,16 @@ The model only proposes a query; plain code decides ([`language.py`](minicdp/lan
 
 `MINICDP_MODEL` picks another Ollama model; `OLLAMA_HOST` another address (questions are sent
 there, so keep it local).
+
+**How the model was chosen** (`python evals/run_eval.py MODEL...`, 56 questions, 4 CPU cores):
+
+| Model | Answered correctly | Refused when it should | Wrong answers | Typical wait |
+|---|---:|---:|---:|---:|
+| `qwen3:4b-instruct` (default) | 30 of 32 | 24 of 24 | 0 | 6 s |
+| `gemma4:e2b` | 30 of 32 | 24 of 24 | 0 | 4 s |
+
+The checks were tightened after seeing many of these questions, so expect more "please reword"
+replies on new phrasing than the table suggests.
 
 ## Ask with JSON
 

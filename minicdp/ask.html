@@ -39,7 +39,7 @@
 
 <section id="english">
   <textarea id="question" rows="3" maxlength="500" aria-label="Your question"
-    placeholder="How many patients with diabetes had an HbA1c above 7?"></textarea>
+    placeholder="Ask how many patients…"></textarea>
   <div class="row"><button id="ask" class="main">Count patients</button>
     <span class="muted">A model on this computer reads the question. It never sees patient data.</span></div>
   <div class="row examples" id="examples"></div>
@@ -136,16 +136,16 @@
     }
   }
 
-  const examples = {
-    "The research question": "How many patients aged 18 or over when they started metformin, with type 2 diabetes, had at least one HbA1c above 5.7% after their first metformin date?",
-    "Hypertension": "How many patients have hypertension?",
-    "Stroke + clopidogrel": "How many stroke patients are taking clopidogrel?",
-    "One it can't answer": "How many female patients have diabetes?"
-  };
-  for (const [label, text] of Object.entries(examples)) {
-    const b = $("examples").appendChild(document.createElement("button"));
-    b.textContent = label;
-    b.addEventListener("click", () => { $("question").value = text; ask(); });
+  // Example buttons come from the loaded data, so they fit whatever was ingested.
+  async function loadExamples() {
+    const rows = await (await fetch("/examples")).json();
+    for (const { label, question } of rows) {
+      const b = $("examples").appendChild(document.createElement("button"));
+      b.textContent = label;
+      b.addEventListener("click", () => { $("question").value = question; ask(); });
+    }
+    const hint = rows.find(r => r.label !== "The research question");
+    if (hint) $("question").placeholder = hint.question;
   }
   for (const age of [0, 18, 30, 40, 50, 60, 65, 70, 80]) {
     $("age").add(new Option(age ? `started at ${age} or over` : "any age", age));
@@ -169,6 +169,7 @@
     () => send("/count", $("query").value, $("run"), "Counting…"));
 
   show(empty());
+  loadExamples();
   fill($("diagnosis"), "diagnoses");
   fill($("drug"), "drugs");
   fill($("lab"), "labs");

@@ -192,6 +192,10 @@ def ask_ollama(question: str) -> dict:
             f"Ollama could not run '{name}' (HTTP {error.code}). Try: ollama pull {name}"
         ) from error
     except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+        if isinstance(getattr(error, "reason", error), TimeoutError):
+            raise ModelUnavailable(
+                "The model took more than 3 minutes. Close other work using it and try again."
+            ) from error
         raise ModelUnavailable(
             f"Ollama is not reachable at {host}. Install it from https://ollama.com/download, "
             f"then run: ollama pull {name}"
@@ -389,6 +393,50 @@ def _check_nothing_lost(question: str, query: CohortQuery, catalogue: Catalogue)
     if not (query.diagnoses or query.drugs or query.labs):
         problems.append("I found no diagnosis, drug or lab result to count.")
     return problems
+
+
+_RESEARCH_QUESTION = (
+    "How many patients aged 18 or over when they started metformin, with type 2 diabetes, had at "
+    "least one HbA1c above 5.7% after their first metformin date?"
+)
+
+
+def _askable(catalogue: Catalogue, kind: str) -> list[tuple[str, str]]:
+    """(code, name), commonest first, for names that can be asked about and understood again."""
+    found = []
+    for code, name in catalogue.names[kind].items():
+        name = re.sub(r" \((disorder|finding|procedure)\)", "", name)
+        if re.fullmatch(r"[A-Za-z][A-Za-z' -]*", name) and not _check_wording(name):
+            found.append((code, name if kind == "drugs" else name[0].lower() + name[1:]))
+    return found
+
+
+def examples(catalogue: Catalogue, shared: Callable[[str, str], bool]) -> list[dict[str, str]]:
+    """Example questions built from the loaded data, so they fit any folder.
+
+    `shared(diagnosis, drug)` says whether enough patients have both to be worth offering.
+    """
+    found = []
+    names = catalogue.names
+    if (
+        "44054006" in names["diagnoses"]
+        and "metformin" in names["drugs"]
+        and "4548-4" in names["labs"]
+    ):
+        found.append({"label": "The research question", "question": _RESEARCH_QUESTION})
+    diagnoses, drugs = _askable(catalogue, "diagnoses"), _askable(catalogue, "drugs")
+    if not diagnoses:
+        return found
+    first = diagnoses[0][1]
+    question = f"How many patients have {first}?"
+    found.append({"label": first.capitalize(), "question": question})
+    pairs = ((c, d, n) for c, n in diagnoses[:5] for d, _ in drugs[:5])
+    if pair := next(((n, d) for c, d, n in pairs if shared(c, d)), None):
+        question = f"How many patients with {pair[0]} take {pair[1]}?"
+        found.append({"label": f"{pair[0].capitalize()} + {pair[1]}", "question": question})
+    cannot = f"How many female patients have {first}?"
+    found.append({"label": "One it can't answer", "question": cannot})
+    return found
 
 
 def interpret(question: str, catalogue: Catalogue, model: Model = ask_ollama) -> Interpretation:

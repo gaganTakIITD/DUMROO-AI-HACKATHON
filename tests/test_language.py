@@ -124,3 +124,28 @@ def test_ordinary_phrasing_still_gets_through(catalogue):
     question = "Please give me the number of people suffering from diabetes who take metformin."
     reply = proposal(["diabetes"], [("metformin", 0)])
     assert read(catalogue, question, reply).query.diagnoses == [T2D]
+
+
+def test_example_questions_come_from_the_loaded_data(make_build, tmp_path):
+    folder = standard(tmp_path / "data")
+    for row in folder.rows["conditions"]:
+        row.update(CODE="195967001", DESCRIPTION="Asthma")
+    for row in folder.rows["medications"]:
+        row["DESCRIPTION"] = "Salbutamol 100 MCG Metered Dose Inhaler"
+    built = make_build(folder)
+    client = TestClient(create_app(built.out / DATABASE, model=lambda _: RIGHT))
+
+    questions = [e["question"] for e in client.get("/examples").json()]
+
+    assert questions[:2] == [
+        "How many patients have asthma?",
+        "How many patients with asthma take salbutamol?",
+    ]
+    assert not any("metformin" in q or "diabetes" in q for q in questions)
+    with built.connect() as con:  # each one survives the checks it will face
+        read(Catalogue.load(con), questions[1], proposal(["asthma"], [("salbutamol", 0)]))
+
+
+def test_the_research_question_is_offered_when_the_data_can_answer_it(built):
+    client = TestClient(create_app(built.out / DATABASE, model=lambda _: RIGHT))
+    assert client.get("/examples").json()[0]["label"] == "The research question"

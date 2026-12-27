@@ -8,12 +8,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from minicdp.config import MIN_COHORT
 from minicdp.language import (
     Catalogue,
     Model,
     ModelUnavailable,
     NotUnderstood,
     ask_ollama,
+    examples,
     interpret,
 )
 from minicdp.query import (
@@ -25,6 +27,7 @@ from minicdp.query import (
     connect,
     count_patients,
     counts_by,
+    matching_patients,
 )
 
 PAGE = Path(__file__).with_name("ask.html")
@@ -42,9 +45,19 @@ def create_app(database: Path, model: Model = ask_ollama) -> FastAPI:
     with db.cursor() as cursor:
         catalogue = Catalogue.load(cursor)
 
+        def shared(code: str, drug: str) -> bool:
+            query = CohortQuery.model_validate({"diagnoses": [code], "drugs": [{"name": drug}]})
+            return len(matching_patients(cursor, query)) >= MIN_COHORT
+
+        suggestions = examples(catalogue, shared)
+
     @app.get("/", include_in_schema=False, response_class=HTMLResponse)
     def page() -> str:
         return PAGE.read_text()
+
+    @app.get("/examples", include_in_schema=False)
+    def example_questions() -> list[dict[str, str]]:
+        return suggestions
 
     @app.post("/ask", response_model=None)
     def ask(body: Question) -> dict | JSONResponse:
