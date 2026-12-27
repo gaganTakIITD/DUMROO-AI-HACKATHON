@@ -184,6 +184,6 @@ ingredient names. Each lab test has one unit.
 | `run.py` (project root) | The one command: install, build, answer, check |
 
 Design, limits and AI log, on one page: [docs/DESIGN.md](docs/DESIGN.md) ([PDF](docs/DESIGN.pdf)).
-Demo video (2 min): [demo/demo.mp4](demo/demo.mp4).
+Demo video (90 s): [demo/demo.mp4](demo/demo.mp4).
 
 Data: Coherent Data Set, MITRE, CC BY 4.0. No patient data is in this repository.

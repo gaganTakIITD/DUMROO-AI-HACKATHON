@@ -46,8 +46,9 @@ RxNorm lookup: needs an outside vocabulary.
 
 **Used for:** Claude Code (Anthropic) profiled the data and wrote the code, tests and documents;
 separate AI agents attacked and audited it. `qwen3` 4B reads questions at run time. An earlier
-demo was a captioned replay of real terminal output, made by Claude Code. The current demo was recorded
-on an earlier local build, edited with Skydive with waits shortened, and voiced by Microsoft Clipchamp text-to-speech.
+demo was a captioned replay of terminal output. The current one was recorded on an earlier local build,
+edited in Skydive with waits shortened, voiced by Microsoft Clipchamp text-to-speech, then trimmed by
+Claude Code (silent waits, taskbar, recorder popups).
 
 **Directed:** keep it local (no hosted API or deployment); offer plain English and JSON on a web page.
 
@@ -62,8 +63,7 @@ on an earlier local build, edited with Skydive with waits shortened, and voiced 
 | Plain English dropped "children", "after", "more than once" | Test questions, audit | Refuse what is not understood |
 | Pinned versions broke Python 3.15; Windows line endings broke WSL | Local run | Pins removed; `.gitattributes`; `run.py` |
 
-**Rejected:** converting units by label; recomputing age from shifted dates; hard-coding metformin's
-code; free-form SQL.
+**Rejected:** converting units by label, recomputing age from shifted dates, hard-coded codes, raw SQL.
 
 **Data:** all patients are synthetic. The official link was blocked in development, so MITRE's public
 copy was used (row counts match). The official ZIP's SHA-256 matches the demo's public ZIP.
