@@ -62,8 +62,8 @@ The page also builds JSON queries from dropdowns filled from the loaded data.
 
 The model only proposes; [`language.py`](minicdp/language.py) decides:
 
-- Ollama receives the question, fixed instructions and a JSON schema, never patient rows, codes or
-  counts.
+- Ollama is not sent loaded patient rows, codes or result counts. Anything typed in the question does
+  go to the configured host, with fixed instructions and a JSON schema.
 - Names are looked up in the dataset's catalogue.
 - Every word must be accounted for. "female", "not", "children" or "from Boston" get a refusal,
   never a silently broader answer.
@@ -184,6 +184,5 @@ ingredient names. Each lab test has one unit.
 | `run.py` (project root) | The one command: install, build, answer, check |
 
 Design, limits and AI log, on one page: [docs/DESIGN.md](docs/DESIGN.md) ([PDF](docs/DESIGN.pdf)).
-Demo video (54 s): [demo/demo.mp4](demo/demo.mp4).
 
 Data: Coherent Data Set, MITRE, CC BY 4.0. No patient data is in this repository.

@@ -60,7 +60,7 @@ exact answer.
 ## Plain-English questions
 
 By default the question goes to Ollama on the same machine, with fixed instructions and a JSON
-schema. No patient rows or counts are sent. Code checks the returned query, and the count goes through the same guard as a JSON query, so the
+schema. No loaded patient rows or result counts are sent, but anything typed in the question is. Code checks the returned query, and the count goes through the same guard as a JSON query, so the
 model cannot widen what is released. Questions are not stored or logged. Pointing `OLLAMA_HOST` at
 another machine would send questions there.
 

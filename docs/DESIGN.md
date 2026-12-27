@@ -15,9 +15,9 @@ web page / terminal → JSON query, or plain English → Ollama → code checks 
   numbers are removed, not replaced. Ages are computed first, then each patient's dates are shifted.
 - **Queries**: counts only, none under 10. Released answers split patients into cells, and a new answer
   is refused if any cell would fall under 10 ([privacy](PRIVACY.md)).
-- **Plain English**: Ollama receives the question, fixed instructions and a JSON schema, never patient
-  rows or counts. Code resolves names and needs every word accounted for. The host is this machine by
-  default; changing `OLLAMA_HOST` sends questions there.
+- **Plain English**: Ollama is not sent loaded patient rows or result counts, but anything typed in the
+  question goes to the configured host (this machine by default), with fixed instructions and a schema.
+  Code resolves names and needs every word accounted for.
 - **Beyond the brief**: `minicdp verify`, double programming borrowed from clinical trials. Separate
   code re-derives the answer from the raw files, sharing the query format, unit ranges and brand list.
 
@@ -45,9 +45,9 @@ RxNorm lookup: needs an outside vocabulary.
 ## AI log
 
 **Used for:** Claude Code (Anthropic) profiled the data and wrote the code, tests and documents;
-separate AI agents attacked and audited it. `qwen3` 4B reads questions at run time. `demo/demo.mp4` is
-a captioned replay of real terminal output, made by Claude Code. A later demo was recorded on an
-earlier local build and edited with Skydive, with Microsoft Clipchamp text-to-speech narration.
+separate AI agents attacked and audited it. `qwen3` 4B reads questions at run time. An earlier
+demo was a captioned replay of real terminal output, made by Claude Code. The current demo was recorded
+on an earlier local build, edited with Skydive with waits shortened, and voiced by Microsoft Clipchamp text-to-speech.
 
 **Directed:** keep it local (no hosted API or deployment); offer plain English and JSON on a web page.
 
