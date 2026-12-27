@@ -11,11 +11,13 @@ import pytest
 
 from minicdp.config import REQUIRED_COLUMNS
 from minicdp.pipeline import DATABASE, build
-from minicdp.query import Ledger, connect
+from minicdp.query import CohortQuery, Ledger, connect, count_patients
 
 AS_OF = date(2026, 12, 27)
 KEY = "a" * 64
 T2D, HBA1C, METFORMIN = "44054006", "4548-4", "24 HR Metformin 500 MG Extended Release Oral Tablet"
+RESEARCH_QUESTION = Path(__file__).parents[1] / "queries" / "research_question.json"
+QUESTION = CohortQuery.model_validate_json(RESEARCH_QUESTION.read_text(encoding="utf-8"))
 
 
 class Folder:
@@ -99,6 +101,12 @@ class Built:
 
     def rules_on(self, file: str, line: int) -> set[str]:
         return {rule for f, n, rule in self.audit() if f == file and n == line}
+
+
+def answer(built):
+    """The research question, as a researcher would be answered."""
+    with built.connect() as con:
+        return count_patients(con, QUESTION, built.ledger(con))
 
 
 @pytest.fixture

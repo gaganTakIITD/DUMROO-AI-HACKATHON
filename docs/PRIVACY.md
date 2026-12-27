@@ -1,71 +1,71 @@
 # Privacy
 
-## What leaves the pipeline
+## What happens to each field
 
 | Raw | In the dataset |
 |---|---|
-| Patient ID, encounter ID | Keyed hash (HMAC-SHA256): stable per key, not reversible without it |
-| Name, SSN, licence, passport, address, birthplace, city, county, ZIP, coordinates | Dropped. The made-up patient ID is all that stands for the person |
-| Birth date | Dropped. Each record carries the age on its date, 90 meaning 90+ |
-| Death date | Dropped. Only "deceased: yes/no" |
-| Every other date | Shifted 1–365 days into the past, the same for all of one patient's records |
-| Dates after a 90th birthday | Renumbered one day apart, keeping their order, so the record span cannot show "101". The one exception to "same shift for every date", so the brief's date-shifting bonus is only partly met |
-| Payer, costs, reason text | Dropped (not needed to count patients) |
-| Text results and test or diagnosis names | Kept only if short, shared by 10+ patients and free of identifiers |
-| Drug names | An ingredient is kept only if 10+ patients take it |
+| Patient ID, encounter ID | Keyed hash (HMAC-SHA256): stable for one key, not reversible without it |
+| Name, SSN, licence, passport, address, birthplace, city, county, ZIP, coordinates | Removed. The stand-in patient ID is all that stands for the person |
+| Birth date | Removed. Each record carries the age on its date, with 90 meaning 90 or over |
+| Death date | Removed. Only "deceased: yes or no" |
+| Every other date | Shifted 1 to 365 days into the past, the same for all of one patient's records |
+| Dates after a 90th birthday | Also renumbered one day apart, in order, so a record span cannot reveal the age. This is the one exception to the single shift |
+| Payer, costs, reason text | Removed; not needed to count patients |
+| Text results, test and diagnosis names | Kept only if short, shared by 10 or more patients and free of identifiers |
+| Drug names | An ingredient is kept only if 10 or more patients take it |
 | Units | Must be a single unit-like token |
 
 Ages are worked out from true dates **before** shifting. Shifting moves leap days, so an age
-recomputed afterwards can be a year wrong on a birthday. So the research answer is the same for
-every key, and there is a test for it.
+recomputed afterwards can be a year wrong on a birthday. The research answer is the same for every
+key, and a test checks it.
 
-IDs are recognised however they are punctuated, also when typed as a number; names and street
-addresses as whole words. Everything about to be published is searched again, and one hit
-publishes nothing. **What is not searched for:** city and ZIP inside free text (their columns are
-dropped), people who are not in `patients.csv`, nicknames and initials. The 10-patient rule for
-free text is the backstop.
+Identifiers are recognised however they are punctuated, including when typed as a number; names and
+street addresses as whole words. Everything about to be published is searched again, and one hit
+publishes nothing.
+
+Not searched for: city and ZIP inside free text (their columns are removed), people who are not in
+`patients.csv`, nicknames and initials. The 10-patient rule for free text is the backstop.
 
 ## Several queries that together reveal one person
 
-The attack: ask for overlapping groups and add or subtract the counts until one person is left.
-Checking pairs of queries is not enough: with A, A+X, A+Y and A+X+Y, every pair can differ by
-10 or more while `A − AX − AY + AXY = 3`.
+**The attack.** Ask for overlapping groups, then add or subtract the counts until one person is left.
+Comparing pairs of queries is not enough: with A, A+X, A+Y and A+X+Y every pair can differ by 10 or
+more while `A − AX − AY + AXY = 3`.
 
-**What is built.** The released groups cut the population into *cells*: patients that no released
-answer tells apart. Anything obtained by adding and subtracting answers is made of whole cells.
-So a new group is released only if every cell it creates still has at least 10 patients. That
-holds for any number of queries, however they are phrased. Repeating a query is always fine.
-The idea descends from *query-set overlap control* (Dobkin, Jones and Lipton, 1979), a defence
-against Denning's "tracker" attacks. Also: no date filters, coarse age bands, lab thresholds to
-one decimal, one identical refusal message, and a catalogue with rounded counts.
+**The guard.** Released groups cut the population into *cells*: patients that no released answer tells
+apart. Anything obtained by adding and subtracting answers is made of whole cells. So a new group is
+released only if every cell it creates still holds at least 10 patients. This holds for any number of
+queries, however they are phrased, and repeating a query is always allowed. The idea descends from
+*query-set overlap control* (Dobkin, Jones and Lipton, 1979), a defence against Denning's "tracker"
+attacks.
 
-**What it costs.** Each answer cuts the cells finer, so later queries are refused more often,
-and whoever asks first wins. This is a built-in query budget. It also refuses a large count if
-fewer than 10 of everyone else are left over. The data owner, who holds the raw files, can
-still check such a number with `minicdp verify`, which labels it as not for researchers.
+Supporting limits: no date filters, coarse age bands, lab thresholds to one decimal, one identical
+refusal message, and a catalogue with rounded counts.
+
+**The cost.** Each answer cuts the cells finer, so later queries are refused more often and whoever
+asks first is served first. A large count is also refused if fewer than 10 other patients would be
+left over. The data owner, who holds the raw files, can still check such a number with
+`minicdp verify`, which labels it as not for researchers.
 
 **What it does not stop.**
 
-- **Shared traits.** If all 10 people in a cell have a condition, knowing someone is in the
-  cell reveals it.
-- **Outside knowledge.** Someone who knows 9 of the 10 learns about the tenth.
-- **Refusals as hints**, and the rounded catalogue counts give ranges.
-- **Releases.** History resets on each rebuild. A real service would keep it across releases
-  and log every query with who asked.
+- If all 10 people in a cell share a condition, knowing someone is in the cell reveals it.
+- Someone who knows 9 of the 10 learns about the tenth.
+- Refusals and rounded catalogue counts still give hints.
+- The history resets on each rebuild. A service would keep it and record who asked.
 
-The guarantee that survives outside knowledge is differential privacy: noise in every count and
-a budget per researcher. I would add it before using real patients' records (this data is synthetic). I left it out because the brief wants an
-exact answer.
+Differential privacy (noise in every count and a budget per researcher) is what survives outside
+knowledge. It would be needed before using real patients' records. It is not used here because the
+task asks for exact counts, and this data is synthetic.
 
 ## Plain-English questions
 
-By default the question goes to Ollama on the same machine, with fixed instructions and a JSON
-schema. No loaded patient rows or result counts are sent, but anything typed in the question is. Code checks the returned query, and the count goes through the same guard as a JSON query, so the
-model cannot widen what is released. Questions are not stored or logged. Pointing `OLLAMA_HOST` at
-another machine would send questions there.
+The question goes to Ollama, on this machine unless `OLLAMA_HOST` says otherwise, with fixed
+instructions and a reply schema. No patient rows or result counts are sent, but anything typed in the
+question is. The returned query is checked by code and counted through the same guard as a JSON query,
+so the model cannot widen what is released. The application does not store or log questions.
 
-## The dataset itself
+## The dataset
 
-It is **pseudonymised, not anonymous**. Rows for one person are still linked, and a rare
-sequence of events could be recognised. The DuckDB file should stay behind the API, not be
-handed to researchers.
+It is **pseudonymised, not anonymous**. Rows for one person stay linked, and a rare sequence of events
+could be recognised. The DuckDB file belongs behind the API, not in researchers' hands.

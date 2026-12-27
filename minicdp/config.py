@@ -88,7 +88,7 @@ LABS: dict[str, Lab] = {
     "38483-4": Lab("mg/dL", 0.05, 100, _CREATININE),
     "718-7": Lab("g/dL", 2, 25, _G_PER_L),  # haemoglobin
     "1751-7": Lab("g/dL", 0.5, 7, _G_PER_L),  # albumin
-    # The Coherent files label these two the wrong way round (see docs/DESIGN.md).
+    # The Coherent files give these two each other's unit labels.
     "2885-2": Lab("g/dL", 2, 15, _G_PER_L, mislabel_factor=0.1),  # total protein
     "10834-0": Lab("g/dL", 0.5, 10, _G_PER_L, mislabel_factor=1.0),  # globulin
     "33914-3": Lab("mL/min/{1.73_m2}", 0, 250, {"mL/min": (1.0, 0.0)}),  # eGFR

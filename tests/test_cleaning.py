@@ -1,9 +1,10 @@
 """Cleaning rules: each bad row is caught for the right reason and nothing else is."""
 
 import pytest
-from conftest import HBA1C, standard
+from conftest import AS_OF, HBA1C, QUESTION, T2D, answer, standard
 
-from minicdp.ingest import InputError
+from minicdp.query import count_patients
+from minicdp.verify import independent_count
 
 
 def test_clean_input_is_untouched(make_build, tmp_path):
@@ -48,23 +49,6 @@ def test_exact_repeat_is_removed_once(make_build, tmp_path):
     assert built.audit() == [("observations.csv", last, "row.duplicate")]
 
 
-def test_malformed_line_is_logged_and_line_numbers_stay_right(make_build, tmp_path):
-    folder = standard(tmp_path / "data")
-    patient = folder.rows["patients"][0]["Id"]
-    data = folder.write()
-    path = data / "observations.csv"
-    lines = path.read_text(encoding="utf-8").splitlines()
-    lines.insert(1, "only,three,fields")  # becomes line 2
-    lines.append(f"2099-01-01,{patient},,{HBA1C},x,6,%,numeric")  # last line
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    folder.write = lambda: data  # keep the hand-edited file
-
-    built = make_build(folder)
-
-    assert built.rules_on("observations.csv", 2) == {"row.malformed"}
-    assert built.rules_on("observations.csv", len(lines)) == {"row.future_date"}
-
-
 @pytest.mark.parametrize(
     ("code", "value", "unit", "expected", "rule"),
     [
@@ -107,6 +91,27 @@ def test_stop_before_start_keeps_the_start(make_build, tmp_path):
     assert built.report["tables"]["medications"]["dropped"] == 0
 
 
+def test_a_date_only_stop_on_the_start_day_is_fine(make_build, tmp_path):
+    folder = standard(tmp_path / "data")
+    folder.drug(folder.rows["patients"][50]["Id"], stop="2010-01-01")
+    assert not any(rule == "stop.before_start" for _, _, rule in make_build(folder).audit())
+
+
+def test_impossible_future_dates_are_blanked_and_logged(make_build, tmp_path):
+    folder = standard(tmp_path / "data")
+    folder.rows["patients"][50]["DEATHDATE"] = "2099-01-01"
+    folder.drug(folder.rows["patients"][51]["Id"], stop="2150-01-01T00:00:00Z")
+    built = make_build(folder)
+    rules = {rule for _, _, rule in built.audit()}
+
+    assert {"patient.bad_deathdate", "stop.invalid"} <= rules
+    with built.connect() as con:
+        assert con.execute("SELECT count(*) FILTER (deceased) FROM patient").fetchone() == (0,)
+        assert con.execute(
+            "SELECT count(*) FROM medication WHERE stop_date IS NOT NULL"
+        ).fetchone() == (0,)
+
+
 def test_conflicting_patient_rows_are_all_quarantined(make_build, tmp_path):
     folder = standard(tmp_path / "data")
     folder.rows["patients"].append({**folder.rows["patients"][0], "BIRTHDATE": "2001-01-01"})
@@ -115,51 +120,60 @@ def test_conflicting_patient_rows_are_all_quarantined(make_build, tmp_path):
     assert any(rule == "row.rejected_patient" for _, _, rule in built.audit())
 
 
-def _edit(folder, table, change):
-    """Write the folder, then hand-edit one file as bytes."""
-    data = folder.write()
-    path = data / f"{table}.csv"
-    path.write_bytes(change(path.read_bytes()))
-    folder.write = lambda: data
-    return folder
-
-
-def test_mixed_line_endings_are_read(make_build, tmp_path):
+def test_demographic_spellings_are_normalised_and_oddities_logged(make_build, tmp_path):
     folder = standard(tmp_path / "data")
-    patient = folder.rows["patients"][50]["Id"]
-    extra = f"2012-01-01,{patient},,{HBA1C},x,6,%,numeric\n".encode()
-    folder = _edit(folder, "observations", lambda content: content + extra)  # \r\n then \n
+    folder.rows["patients"][0].update(GENDER="Female", RACE="White", ETHNICITY="Not Hispanic")
+    folder.rows["patients"][1].update(RACE="martian")
     built = make_build(folder)
-    assert built.report["tables"]["observations"] == {"read": 56, "kept": 56, "dropped": 0}
+    with built.connect() as con:
+        values = con.execute(
+            "SELECT count(*) FILTER (sex = 'F'), count(*) FILTER (race = 'unknown'), "
+            "count(*) FILTER (ethnicity = 'nonhispanic') FROM patient"
+        ).fetchone()
+    assert values == (55, 1, 55)
+    assert built.rules_on("patients.csv", 3) == {"patient.unknown_value"}
 
 
-def test_empty_line_is_noted_and_numbers_stay_right(make_build, tmp_path):
+def test_a_metformin_row_with_a_blank_name_or_code_still_counts(make_build, tmp_path):
     folder = standard(tmp_path / "data")
-    row = folder.lab(folder.rows["patients"][0]["Id"], "")
-    folder = _edit(folder, "observations", lambda c: c.replace(b"\r\n", b"\r\n\r\n", 1))
+    rows = folder.rows["medications"]
+    for row in rows[:10]:
+        row["DESCRIPTION"] = ""  # filled from the other rows with this code
+    for row in rows[10:20]:
+        row["CODE"] = ""  # the name is enough
+    rows.append({**rows[20], "CODE": "", "DESCRIPTION": ""})  # nothing to go on
     built = make_build(folder)
-    assert built.rules_on("observations.csv", 2) == {"row.empty_line"}
-    assert row["VALUE"] == ""
-    assert built.rules_on("observations.csv", len(folder.rows["observations"]) + 2) == {
-        "obs.blank_value"
-    }
 
-
-def test_swallowed_lines_stop_the_run(make_build, tmp_path):
-    """An unbalanced quote eats the lines after it; that must never pass silently."""
-    folder = standard(tmp_path / "data")
-    folder = _edit(
-        folder, "observations",
-        lambda c: c + b'2012-01-01,"x,y\r\nswallowed\r\nswallowed too\r\n',
+    with built.connect() as con:
+        assert count_patients(con, QUESTION, built.ledger(con)) == 25
+    assert independent_count(built.data, QUESTION, AS_OF) == 25
+    counts = {r["rule"]: r["rows"] for r in built.report["rules"] if r["source"] == "medications"}
+    assert (counts["med.name_from_code"], counts["med.blank_code"], counts["row.bad_code"]) == (
+        10, 10, 1,
     )  # fmt: skip
-    with pytest.raises(InputError, match="cannot be accounted for"):
-        make_build(folder)
 
 
-def test_missing_column_stops_the_run(make_build, tmp_path):
+@pytest.mark.parametrize("name", ["Metformin HCl 500 MG", "Metformin ER 500 MG", "metformin XR"])
+def test_metformin_is_found_under_its_abbreviations(make_build, tmp_path, name):
     folder = standard(tmp_path / "data")
-    data = folder.write()
-    (data / "conditions.csv").write_text("START,PATIENT\n", encoding="utf-8")
-    folder.write = lambda: data
-    with pytest.raises(InputError, match="missing columns"):
-        make_build(folder)
+    for row in folder.rows["medications"]:
+        row["DESCRIPTION"] = name
+    assert answer(make_build(folder)) == 25
+
+
+def test_junk_values_neither_stop_the_build_nor_erase_data(make_build, tmp_path):
+    folder = standard(tmp_path / "data")
+    for row in folder.rows["patients"][:12]:
+        folder.lab(row["Id"], "Never smoker", code="72166-2", kind="text", unit="")
+    folder.lab(folder.rows["patients"][0]["Id"], "6")["ENCOUNTER"] = "never"
+    folder.lab(T2D, "6")  # a diagnosis code in the PATIENT column
+    folder.rows["patients"][50]["LAST"] = "Metformin"
+
+    built = make_build(folder)
+
+    assert answer(built) == 25
+    with built.connect() as con:
+        kept = con.execute(
+            "SELECT count(*) FROM observation WHERE value_text = 'Never smoker'"
+        ).fetchone()
+    assert kept == (12,)

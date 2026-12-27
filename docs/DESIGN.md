@@ -1,69 +1,46 @@
-# Design, limits and AI log
+# Design and limits
 
-Gagan · Dumroo Hackathon 2026, Problem 3
+Mini Clinical Data Platform · Dumroo Hackathon 2026, Problem 3 · Gagan
 
 ## Design
 
 ```
-4 CSVs → staging (memory) → clean + audit → screen text → new IDs, shifted dates → leak check → DuckDB
-web page / terminal → JSON query, or plain English → Ollama → code checks → disclosure guard → count
+four CSVs → staging → clean + audit → screen → stand-in IDs + date shift → leak check → DuckDB
+question (web page, terminal, API) → query → count → disclosure guard → number or refusal
 ```
 
-- **Data**: every line is kept or logged with a reason, or the run stops. Total protein and globulin
-  carry swapped unit labels, so values are rescaled by plausible range. The research answer is **66**, from both implementations.
-- **Privacy**: patient and encounter IDs become stable keyed IDs; names, addresses and government ID
-  numbers are removed, not replaced. Ages are computed first, then each patient's dates are shifted.
-- **Queries**: counts only, none under 10. Released answers split patients into cells, and a new answer
-  is refused if any cell would fall under 10 ([privacy](PRIVACY.md)).
-- **Plain English**: Ollama is not sent loaded patient rows or result counts, but anything typed in the
-  question goes to the configured host (this machine by default), with fixed instructions and a schema.
-  Code resolves names and needs every word accounted for.
-- **Beyond the brief**: `minicdp verify`, double programming borrowed from clinical trials. Separate
-  code re-derives the answer from the raw files, sharing the query format, unit ranges and brand list.
+- **No silent drops.** Every line is kept or logged with a reason, or the run stops. Raw data is never
+  written to the output folder.
+- **Unit labels are checked, not trusted.** Total protein and globulin carry each other's labels, so
+  converting by label would corrupt 25,546 values.
+- **Privacy.** Patient and encounter IDs become keyed stand-ins (HMAC-SHA256); names, addresses and
+  government numbers are removed rather than replaced. Ages come from true dates, then each patient's
+  dates shift by one offset.
+- **Several queries together.** Released answers split patients into cells, and a new answer is refused
+  if any cell would fall under 10. This holds for any number of queries ([privacy](PRIVACY.md)).
+- **Plain English.** A small local model proposes a query; code looks up names and needs every word
+  accounted for. The model gets the question and a schema, not patient rows or counts. Whatever is
+  typed goes to the configured host, this machine by default.
+- **Own feature: double programming,** borrowed from clinical trials. Separate code reads the raw files
+  and must reach the same number (**66**), sharing only the query format, unit ranges and brand names.
 
 ## Limits
 
-- **The date-shift bonus is only partly met**: dates after a 90th birthday are also renumbered (525
-  patients, 269,004 rows), so record spans cannot reveal ages over 89.
-- **The guard is strict**: in random orders of 15 large queries after the research question, the 2nd
-  was answered 80% of the time, the 3rd 40%, the 4th 20%. Comparing only pairs refused none but misses
-  four-query attacks. History resets on rebuild, and there is no login.
-- **Pseudonymised, not anonymous**: city and ZIP inside free text are not screened, and 7 very old
-  patients can still read as 92–93. Removing rare drug names leaves 415 medication rows unnamed.
-- **Multi-line fields are judged by comma count**, a heuristic: a damaged short line swallowed by stray
-  quotes is accepted (only flagged `row.multiline`), a comma-rich genuine value is rejected, and stray
-  quotes in different columns stop the run.
-- Drug names come from text and a brand table, not RxNorm. Plain English only ANDs diagnoses, drugs,
-  lab thresholds and age at first dose, and can misread. Text results cannot be queried.
+| Limit | Detail |
+|---|---|
+| Date-shift bonus only partly met | Days after a 90th birthday are also renumbered (525 patients, 269,004 rows), so record spans cannot reveal ages over 89 |
+| The guard over-refuses | In random orders of 15 large queries after the research question, the 2nd was answered 80% of the time, the 3rd 40%, the 4th 20%. Checking pairs only refuses none of them but misses four-query attacks |
+| Pseudonymised, not anonymous | City and ZIP inside free text are not searched; 7 very old patients can still read as 92–93; query history resets on rebuild |
+| Drug names | Taken from text and a brand table, not RxNorm; rare ones are removed (415 medication rows) |
+| Multi-line fields | Judged by comma count: a short damaged line swallowed by stray quotes is accepted and flagged, a comma-rich real value is rejected, stray quotes in different columns stop the run |
+| Questions | Diagnoses, drugs, lab thresholds and age at first dose joined by "and"; no text results; the model can misread |
 
 ## Left out, and why
 
-Cloud hosting, hosted model APIs, login and rate limits: it runs on one machine and data stays there.
-Differential privacy: counts would stop being exact. Other statistics: the brief asks for counts.
-RxNorm lookup: needs an outside vocabulary.
-
-## AI log
-
-**Used for:** Claude Code (Anthropic) profiled the data and wrote the code, tests and documents;
-separate AI agents attacked and audited it. `qwen3` 4B reads questions at run time. An earlier
-demo was a captioned replay of terminal output. The current one was recorded on an earlier local build,
-edited in Skydive with waits shortened, voiced by Microsoft Clipchamp text-to-speech, then trimmed by
-Claude Code (silent waits, taskbar, recorder popups).
-
-**Directed:** keep it local (no hosted API or deployment); offer plain English and JSON on a web page.
-
-| What AI got wrong | Found by | Fix |
-|---|---|---|
-| First differencing rule refused the research question | Full-data run | Release history |
-| Comparing pairs only: four queries exposed 3 people | Review | Cell rule |
-| Stray quotes lost rows silently; the first fix rejected valid multi-line fields | Audit, review | Lines counted; comma-count check |
-| `O'Brien`, dashless SSNs and notes passed though docs said checked | Review, audit | Stricter matching; claims narrowed |
-| `Metformin HCl`, brand packs and blank names gave wrong counts | Review, audit | Suffixes; shared brand list; name from code |
-| Mixed line endings and odd input crashed; zero counts hidden; 1-character key accepted | Review, audit | Fixed with tests |
-| Plain English dropped "children", "after", "more than once" | Test questions, audit | Refuse what is not understood |
-| Pinned versions broke Python 3.15; Windows line endings broke WSL | Local run | Pins removed; `.gitattributes`; `run.py` |
-
-**Rejected:** converting units by label, recomputing age from shifted dates, hard-coded codes, raw SQL.
-
-**Data:** all patients are synthetic. The official link was blocked in development, so MITRE's public
-copy was used (row counts match). The official ZIP's SHA-256 matches the demo's public ZIP.
+| Left out | Why |
+|---|---|
+| Hosting, login, rate limits | It runs on one machine and the data stays there |
+| Hosted model APIs | Questions should not leave the machine |
+| Differential privacy | Counts would no longer be exact |
+| Other statistics | The brief asks for counts |
+| RxNorm lookup | Needs an outside vocabulary |

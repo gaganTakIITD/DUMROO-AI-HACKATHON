@@ -1,21 +1,14 @@
-"""Plain English -> a query, using a small model that runs locally in Ollama.
+"""Plain English -> a query. A local model proposes; the code here decides.
 
-The model proposes, plain code checks:
-- the model reads only the question. It never sees patient data, codes or the dataset;
-- names are looked up in the catalogue (groups of 10 or more) by ordinary code;
-- nothing in the question may get lost. Every word must be accounted for: a medical term
-  that made it into the query, a number that was used, or ordinary filler. Anything else
-  ("children", "currently", "from Boston") is refused rather than silently dropped.
-A wrong answer that looks right is worse than "I can't answer that".
+- Names are looked up in the catalogue (groups of 10 or more), never taken from the model.
+- Every word of the question must be accounted for: a medical term that made it into the
+  query, a number that was used, or ordinary filler. Anything else ("children",
+  "currently", "from Boston") is refused rather than silently dropped.
 """
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -23,62 +16,8 @@ from typing import Literal
 import duckdb
 from pydantic import ValidationError
 
+from minicdp.ollama import BadReply, ask_ollama
 from minicdp.query import CohortQuery, Grouping, counts_by
-
-DEFAULT_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
-DEFAULT_HOST = "http://127.0.0.1:11434"
-
-SCHEMA = {
-    "type": "object",
-    "properties": {
-        "diagnoses": {"type": "array", "items": {"type": "string"}},
-        "drugs": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "min_age_at_first": {"type": "integer"},
-                },
-                "required": ["name", "min_age_at_first"],
-            },
-        },
-        "labs": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "test": {"type": "string"},
-                    "op": {"type": "string", "enum": [">", ">=", "<", "<="]},
-                    "value": {"type": "number"},
-                    "after_drug": {"type": "string"},
-                },
-                "required": ["test", "op", "value", "after_drug"],
-            },
-        },
-        "cannot_express": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["diagnoses", "drugs", "labs", "cannot_express"],
-}
-
-SYSTEM = """You turn one question about counting patients into JSON. Copy names as the \
-question says them. Never add anything the question does not say.
-- diagnoses: diseases the patients have.
-- drugs: medicines the patients take. min_age_at_first: the youngest age allowed when they \
-started it, else 0.
-- labs: test results. op is > for above/over/higher than, >= for at least, < for below/under, \
-<= for at most. after_drug: the medicine the result must come after, else "".
-- cannot_express: any condition that does not fit the fields above, such as sex, race, \
-"not", "without", "or", averages, dates or time windows.
-
-Question: How many people with asthma started aspirin at 40 or older?
-{"diagnoses":["asthma"],"drugs":[{"name":"aspirin","min_age_at_first":40}],"labs":[],\
-"cannot_express":[]}
-Question: Count patients on warfarin whose potassium was at least 5 after they began it
-{"diagnoses":[],"drugs":[{"name":"warfarin","min_age_at_first":0}],"labs":[{"test":\
-"potassium","op":">=","value":5,"after_drug":"warfarin"}],"cannot_express":[]}
-Question: How many men with anemia do not smoke?
-{"diagnoses":["anemia"],"drugs":[],"labs":[],"cannot_express":["men","do not smoke"]}"""
 
 # Everyday names -> the code (or ingredient) used in the data.
 SYNONYMS = {
@@ -106,6 +45,7 @@ SYNONYMS = {
     },
 }  # fmt: skip
 
+
 # Wording the query language has no field for.
 _CANNOT = re.compile(
     r"\b(male|female|males|females|men|man|women|woman|sex|gender|race|ethnicity|white|black|"
@@ -114,11 +54,14 @@ _CANNOT = re.compile(
     r"names?|how often|how long)\b|\b(aged?|ages) (under|below|less than)\b|\bunder (the )?age\b"
     r"|\bmore than (once|one)\b|\bfirst (drug|medicine|medication|diagnosis)\b"
 )
+
+
 # Phrases that contain those words but are fine.
 _HARMLESS = re.compile(r"\bor (over|older|more|above|greater|higher)\b|\bwhite blood\b|\bno\. of\b")
 
 
 Op = Literal[">", ">=", "<", "<="]
+
 
 # Words that fix the direction of a comparison, so the model cannot quietly flip one.
 # Checked in this order: "no more than" must win over "more than".
@@ -128,6 +71,8 @@ _BEFORE: dict[Op, str] = {
     ">": r"above|over|higher than|greater than|more than|exceed(?:s|ed|ing)?|>",
     "<": r"below|under|less than|lower than|younger than|<",
 }
+
+
 _AFTER = r"(?:years? )?(?:of age )?or (?:higher|more|above|over|greater|older)|and (?:above|over)"
 
 
@@ -155,54 +100,7 @@ class NotUnderstood(Exception):
         self.problems = problems
 
 
-class ModelUnavailable(Exception):
-    """Ollama is not running, or the model is not installed."""
-
-
 Model = Callable[[str], dict]
-
-
-def ask_ollama(question: str) -> dict:
-    """Send the question to the local model and return its JSON."""
-    host = os.environ.get("OLLAMA_HOST", DEFAULT_HOST)
-    host = host if "://" in host else f"http://{host}"
-    name = os.environ.get("MINICDP_MODEL", DEFAULT_MODEL)
-    body = {
-        "model": name,
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": f"Question: {question}"},
-        ],
-        "format": SCHEMA,
-        "stream": False,
-        "think": False,
-        "keep_alive": "30m",
-        "options": {"temperature": 0, "num_predict": 400},
-    }
-    request = urllib.request.Request(
-        f"{host}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"}
-    )
-    # No proxy: the model is local and the question should not leave the machine.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(request, timeout=180) as response:
-            reply = json.load(response)
-        return json.loads(reply["message"]["content"])
-    except urllib.error.HTTPError as error:
-        raise ModelUnavailable(
-            f"Ollama could not run '{name}' (HTTP {error.code}). Try: ollama pull {name}"
-        ) from error
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
-        if isinstance(getattr(error, "reason", error), TimeoutError):
-            raise ModelUnavailable(
-                "The model took more than 3 minutes. Close other work using it and try again."
-            ) from error
-        raise ModelUnavailable(
-            f"Ollama is not reachable at {host}. Install it from https://ollama.com/download, "
-            f"then run: ollama pull {name}"
-        ) from error
-    except (json.JSONDecodeError, KeyError) as error:
-        raise NotUnderstood(["The model did not return a usable answer; try rewording."]) from error
 
 
 def _plain(text: str) -> str:
@@ -345,13 +243,18 @@ def _build(proposal: dict, catalogue: Catalogue) -> CohortQuery:
     return query
 
 
-def _unexplained(question: str, query: CohortQuery, catalogue: Catalogue) -> list[str]:
-    """Words that are neither filler, numbers, nor part of a term in the query."""
-    in_query = {
+def _used(query: CohortQuery) -> dict[str, set[str]]:
+    """The codes and drug names a query asks about, by kind."""
+    return {
         "diagnoses": set(query.diagnoses),
         "drugs": {d.name for d in query.drugs},
         "labs": {x.code for x in query.labs},
     }
+
+
+def _unexplained(question: str, query: CohortQuery, catalogue: Catalogue) -> list[str]:
+    """Words that are neither filler, numbers, nor part of a term in the query."""
+    in_query = _used(query)
     known = {
         word
         for kind, codes in in_query.items()
@@ -369,11 +272,7 @@ def _unexplained(question: str, query: CohortQuery, catalogue: Catalogue) -> lis
 def _check_nothing_lost(question: str, query: CohortQuery, catalogue: Catalogue) -> list[str]:
     """Problems if the query dropped or invented something from the question."""
     problems = []
-    in_query = {
-        "diagnoses": set(query.diagnoses),
-        "drugs": {d.name for d in query.drugs},
-        "labs": {x.code for x in query.labs},
-    }
+    in_query = _used(query)
     mentioned = catalogue.mentioned(question)
     for phrase, kind, code in mentioned:
         if code not in in_query[kind]:
@@ -449,7 +348,10 @@ def interpret(question: str, catalogue: Catalogue, model: Model = ask_ollama) ->
         quoted = ", ".join(f"'{w}'" for w in wording)
         raise NotUnderstood([f"I can't count by {quoted}. Only diagnoses, drugs, lab results "
                              "and age at first dose, all combined with 'and'."])  # fmt: skip
-    proposal = model(question)
+    try:
+        proposal = model(question)
+    except BadReply as error:
+        raise NotUnderstood([str(error)]) from error
     if extra := proposal.get("cannot_express"):
         raise NotUnderstood([f"I can't express: {', '.join(map(str, extra))}."])
     query = _build(proposal, catalogue)

@@ -9,11 +9,11 @@ from datetime import date
 from pathlib import Path
 
 import duckdb
-from pydantic import ValidationError
 
 from minicdp.config import MIN_COHORT
 from minicdp.ingest import InputError
-from minicdp.language import Catalogue, ModelUnavailable, NotUnderstood, interpret
+from minicdp.language import Catalogue, NotUnderstood, interpret
+from minicdp.ollama import ModelUnavailable
 from minicdp.pipeline import DATABASE, AccountingError, LeakError, build
 from minicdp.query import (
     HISTORY,
@@ -148,14 +148,7 @@ def main(argv: list[str] | None = None) -> int:
         patients = _ask(args.out, _load_query(args.query))
         print(REFUSAL if patients is None else f"{patients} patients")
         return 3 if patients is None else 0
-    except (
-        InputError,
-        LeakError,
-        AccountingError,
-        FileNotFoundError,
-        ValueError,
-        ValidationError,
-    ) as error:
+    except (InputError, LeakError, AccountingError, FileNotFoundError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     except duckdb.Error as error:

@@ -13,12 +13,11 @@ from minicdp.config import MIN_COHORT
 from minicdp.language import (
     Catalogue,
     Model,
-    ModelUnavailable,
     NotUnderstood,
-    ask_ollama,
     examples,
     interpret,
 )
+from minicdp.ollama import ModelUnavailable, ask_ollama
 from minicdp.query import (
     HISTORY,
     REFUSAL,
@@ -34,6 +33,11 @@ from minicdp.query import (
 PAGE = Path(__file__).with_name("ask.html")
 
 
+def _printable(value: object) -> str:
+    """Text that can always be encoded; a lone surrogate would otherwise cause a 500."""
+    return str(value).encode("utf-8", "replace").decode()
+
+
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=5, max_length=500)
@@ -41,7 +45,7 @@ class Question(BaseModel):
     @field_validator("question")
     @classmethod
     def valid_text(cls, value: str) -> str:
-        return value.encode("utf-8", "replace").decode()
+        return _printable(value)
 
 
 def create_app(database: Path, model: Model = ask_ollama) -> FastAPI:
@@ -59,12 +63,10 @@ def create_app(database: Path, model: Model = ask_ollama) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_: Request, error: RequestValidationError) -> JSONResponse:
-        # Do not echo the input back: NaN or broken text cannot even be encoded (it was a 500).
-        def safe(value: object) -> str:
-            return str(value).encode("utf-8", "replace").decode()
-
+        # The input is not echoed back: NaN cannot be written as JSON.
         detail = [
-            {"loc": [safe(p) for p in e["loc"]], "msg": safe(e["msg"])} for e in error.errors()
+            {"loc": [_printable(p) for p in e["loc"]], "msg": _printable(e["msg"])}
+            for e in error.errors()
         ]
         return JSONResponse({"detail": detail}, status_code=422)
 

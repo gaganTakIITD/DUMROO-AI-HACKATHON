@@ -9,6 +9,7 @@ from pathlib import Path
 import duckdb
 
 from minicdp.config import REQUIRED_COLUMNS
+from minicdp.db import insert_rows, quote
 
 EXTRA = "_extra"  # any other columns, folded into one so they still count for duplicates
 csv.field_size_limit(100_000_000)  # one very long field must not crash the reader
@@ -27,18 +28,6 @@ class Loaded:
     rejected_patient_lines: list[str] = field(default_factory=list)
     data_lines: dict[str, int] = field(default_factory=dict)  # lines after each header
     continuation: dict[str, int] = field(default_factory=dict)  # extra lines of accepted rows
-
-
-def quote(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
-
-
-def insert_rows(con: duckdb.DuckDBPyConnection, table: str, rows: list[tuple]) -> None:
-    """Bulk insert from Python (far faster than executemany)."""
-    if rows:
-        columns = [list(column) for column in zip(*rows, strict=True)]
-        unnest = ", ".join("unnest(?)" for _ in columns)
-        con.execute(f"INSERT INTO {table} SELECT {unnest}", columns)
 
 
 def read_header(path: Path, table: str) -> list[str]:

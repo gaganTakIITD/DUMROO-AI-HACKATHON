@@ -5,7 +5,8 @@ from conftest import T2D, standard
 from fastapi.testclient import TestClient
 
 from minicdp.api import create_app
-from minicdp.language import Catalogue, ModelUnavailable, NotUnderstood, interpret
+from minicdp.language import Catalogue, NotUnderstood, interpret
+from minicdp.ollama import ModelUnavailable
 from minicdp.pipeline import DATABASE
 
 QUESTION = (
@@ -80,9 +81,56 @@ def test_nothing_is_dropped_or_guessed(catalogue, question, reply, why):
         read(catalogue, question, reply)
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many children have diabetes?",
+        "How many elderly patients have diabetes?",
+        "How many patients currently have diabetes?",
+        "How many patients only have diabetes?",
+        "How many patients from Boston have diabetes?",
+        "How many diabetics don't smoke?",
+        "Which diabetes patients are most common?",
+    ],
+)
+def test_a_condition_we_do_not_understand_is_never_dropped(catalogue, question):
+    """None of these may be answered as plain "patients with diabetes"."""
+    with pytest.raises(NotUnderstood):
+        read(catalogue, question, proposal(["diabetes"]))
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many patients were diagnosed with diabetes after starting metformin?",
+        "How many patients had diabetes more than once?",
+        "How many patients had metformin as their first drug?",
+    ],
+)
+def test_plain_english_does_not_drop_order_or_repetition(make_build, tmp_path, question):
+    built = make_build(standard(tmp_path / "data"))
+    with built.connect() as con:
+        catalogue = Catalogue.load(con)
+    reply = {"diagnoses": [], "drugs": [], "labs": [], "cannot_express": []}
+    reply["diagnoses" if "diabetes" in question else "drugs"] = (
+        ["diabetes"] if "diabetes" in question else [{"name": "metformin", "min_age_at_first": 0}]
+    )
+    if "after starting" in question:
+        reply["drugs"] = [{"name": "metformin", "min_age_at_first": 0}]
+
+    with pytest.raises(NotUnderstood):
+        interpret(question, catalogue, lambda _: reply)
+
+
 def test_what_the_model_cannot_express_is_passed_on(catalogue):
     with pytest.raises(NotUnderstood, match="smoker"):
         read(catalogue, "How many smoker patients?", proposal(cannot=["smoker"]))
+
+
+def test_ordinary_phrasing_still_gets_through(catalogue):
+    question = "Please give me the number of people suffering from diabetes who take metformin."
+    reply = proposal(["diabetes"], [("metformin", 0)])
+    assert read(catalogue, question, reply).query.diagnoses == [T2D]
 
 
 def test_ask_endpoint_answers_and_explains(built):
@@ -100,30 +148,6 @@ def test_ask_endpoint_says_why_not(built):
     client = TestClient(create_app(built.out / DATABASE, model=down))
     assert client.post("/ask", json={"question": QUESTION}).status_code == 503
     assert client.post("/ask", json={"question": "How many female patients?"}).status_code == 422
-
-
-@pytest.mark.parametrize(
-    "question",
-    [
-        "How many children have diabetes?",
-        "How many elderly patients have diabetes?",
-        "How many patients currently have diabetes?",
-        "How many patients only have diabetes?",
-        "How many patients from Boston have diabetes?",
-        "How many diabetics don't smoke?",
-        "Which diabetes patients are most common?",
-    ],
-)
-def test_a_condition_we_do_not_understand_is_never_dropped(catalogue, question):
-    """Each of these once could have been answered as plain "patients with diabetes"."""
-    with pytest.raises(NotUnderstood):
-        read(catalogue, question, proposal(["diabetes"]))
-
-
-def test_ordinary_phrasing_still_gets_through(catalogue):
-    question = "Please give me the number of people suffering from diabetes who take metformin."
-    reply = proposal(["diabetes"], [("metformin", 0)])
-    assert read(catalogue, question, reply).query.diagnoses == [T2D]
 
 
 def test_example_questions_come_from_the_loaded_data(make_build, tmp_path):

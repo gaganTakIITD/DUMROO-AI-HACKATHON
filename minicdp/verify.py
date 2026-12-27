@@ -1,12 +1,10 @@
 """Double programming: answer the same query a second way and compare.
 
-Clinical trials have a second programmer re-derive results from the written specification.
-This module is that second programmer. It reads the raw CSVs with the standard library and
+The idea comes from clinical trials, where a second programmer re-derives each result from
+the written specification. This module reads the raw CSVs with the standard library and
 shares no processing code with the pipeline: only the query format, the units and ranges in
-config.py, and the brand-name list.
-It matches drugs by text, never shifts a date and never de-identifies. Agreement means
-normalizing and de-identifying did not move the answer. Disagreement says to look at
-audit_log.csv before trusting either number.
+config.py, and the brand-name list. It matches drugs by text, never shifts a date and never
+de-identifies. A mismatch means audit_log.csv should be checked before trusting either number.
 """
 
 from __future__ import annotations

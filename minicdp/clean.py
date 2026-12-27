@@ -12,8 +12,9 @@ from datetime import date, timedelta
 import duckdb
 
 from minicdp import config
+from minicdp.db import insert_rows, quote
 from minicdp.drugs import generic_ingredients
-from minicdp.ingest import EXTRA, insert_rows, quote
+from minicdp.ingest import EXTRA
 
 # A date or timestamp, taking the calendar date exactly as written (no time zone maths).
 _MACROS = r"""

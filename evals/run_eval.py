@@ -16,7 +16,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from minicdp.language import Catalogue, ModelUnavailable, NotUnderstood, ask_ollama, interpret
+from minicdp.language import Catalogue, NotUnderstood, interpret
+from minicdp.ollama import BadReply, ModelUnavailable, ask_ollama
 from minicdp.query import CohortQuery, connect
 
 QUESTIONS = Path(__file__).with_name("questions.json")
@@ -72,7 +73,7 @@ def main() -> None:
     for model in args.models:
         try:
             score(model, catalogue, cases, args.verbose)
-        except ModelUnavailable as error:
+        except (ModelUnavailable, BadReply) as error:
             print(f"{model:22} unavailable: {error}")
 
 

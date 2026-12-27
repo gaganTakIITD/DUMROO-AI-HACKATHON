@@ -1,3 +1,5 @@
+"""Generic drug names."""
+
 import pytest
 
 from minicdp.drugs import generic_ingredients
