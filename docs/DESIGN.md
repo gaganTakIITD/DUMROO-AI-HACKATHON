@@ -4,43 +4,34 @@ Mini Clinical Data Platform · Dumroo Hackathon 2026, Problem 3 · Gagan
 
 ## Design
 
-```
-four CSVs → staging → clean + audit → screen → stand-in IDs + date shift → leak check → DuckDB
-question (web page, terminal, API) → query → count → disclosure guard → number or refusal
-```
+four CSVs → clean and audit → de-identify → leak check → DuckDB → question → privacy guard → count or refusal
 
-- **No silent drops.** Every line is kept or logged with a reason, or the run stops. Raw data is never
-  written to the output folder.
-- **Unit labels are checked, not trusted.** Total protein and globulin carry each other's labels, so
-  converting by label would corrupt 25,546 values.
-- **Privacy.** Patient and encounter IDs become keyed stand-ins (HMAC-SHA256); names, addresses and
-  government numbers are removed rather than replaced. Ages come from true dates, then each patient's
-  dates shift by one offset.
-- **Several queries together.** Released answers split patients into cells, and a new answer is refused
-  if any cell would fall under 10. This holds for any number of queries ([privacy](PRIVACY.md)).
-- **Plain English.** A small local model proposes a query; code looks up names and needs every word
-  accounted for. The model gets the question and a schema, not patient rows or counts. Whatever is
-  typed goes to the configured host, this machine by default.
-- **Own feature: double programming,** borrowed from clinical trials. Separate code reads the raw files
-  and must reach the same number (**66**), sharing only the query format, unit ranges and brand names.
+- **No silent drops.** Every line is kept or logged with a reason, or the run stops.
+- **Main lab tests are checked against plausible ranges, not just unit labels.** Total protein and globulin carry each other's labels (25,546 values).
+- **Privacy.** Patient and encounter IDs become keyed stand-ins; names, addresses and government numbers are removed; sex, race and ethnicity are kept but cannot be queried. Each patient's dates shift by one offset, except after age 90.
+- **Several queries together.** Released answers split patients into cells, and a new answer is refused if any cell would hold fewer than 10. Comparing queries only in pairs is not enough (docs/PRIVACY.md).
+- **Plain English (optional).** A model proposes a query; code looks up names and refuses questions with words or numbers it cannot account for, though a reading can still be wrong. It runs on this machine by default; a changed host receives the typed question. Loaded patient rows and result counts are not separately sent.
+- **Own feature.** Double programming, from clinical trials: separate code reads the raw files and its count is compared with the pipeline's (both **66**).
 
 ## Limits
 
-| Limit | Detail |
-|---|---|
-| Date-shift bonus only partly met | Days after a 90th birthday are also renumbered (525 patients, 269,004 rows), so record spans cannot reveal ages over 89 |
-| The guard over-refuses | With the 15 largest groups asked in random order after the research question, the 2nd query was answered 95% of the time, the 3rd 20%, the 4th 15% (`evals/refusal_rate.py`). Checking pairs only would refuse less but misses four-query attacks |
-| Pseudonymised, not anonymous | Birth dates, city and ZIP typed into a result or note are not searched for; 7 very old patients can still read as 92–93; query history resets on rebuild |
-| Drug names | Taken from text and a brand table, not RxNorm; rare ones are removed (415 medication rows) |
-| Multi-line fields | Judged by comma count: a short damaged line swallowed by stray quotes is accepted and flagged, a comma-rich real value is rejected, stray quotes in different columns stop the run |
-| Questions | Diagnoses, drugs, lab thresholds and age at first dose joined by "and"; no text results; the model can misread |
+- **Date-shift bonus only partly met:** dates after a 90th birthday are also renumbered (525 patients, 269,004 rows).
+- **Most identifiers are deleted, not replaced:** only patient and encounter IDs get stand-ins, though the brief says to replace names, addresses and all ID numbers.
+- **The guard over-refuses:** in a test starting with the research question, the next large query was answered in 95% of 20 random orders, the one after in 20%, then 15%. History resets on rebuild.
+- **Pseudonymised, not anonymous:** text screening matches the names, IDs and street addresses in patients.csv, not birth dates, places or ZIP codes typed into notes; 7 very old patients can be inferred as 92–93.
+- **Heuristics:** multi-line fields are judged by comma count and can be misread; drug names come from text, not RxNorm.
+- Questions cover diagnoses, drugs, lab thresholds and age at first dose, joined by "and". One machine, no login.
 
 ## Left out, and why
 
-| Left out | Why |
-|---|---|
-| Hosting, login, rate limits | It runs on one machine and the data stays there |
-| Hosted model APIs | Questions should not leave the machine |
-| Differential privacy | Counts would no longer be exact |
-| Other statistics | The brief asks for counts |
-| RxNorm lookup | Needs an outside vocabulary |
+Hosting and hosted model APIs (the default setup runs on one machine; loaded rows and counts are not separately sent to the model), differential privacy (counts would not be exact), other statistics (the brief asks for counts), RxNorm lookup (needs an outside vocabulary).
+
+## AI log
+
+Claude Code and GPT were used to help develop and review the project.
+
+**Got wrong, for example.** Plain English read "started metformin by age 50" as "50 or over". It is now refused.
+
+**Author's choices:** no online deployment or hosted model; plain English through a local model alongside JSON; a web page, not only a terminal; read valid multi-line fields instead of rejecting them.
+
+**Rejected, for example.** Converting lab values by their unit labels: total protein and globulin carry each other's labels, so values are checked against plausible ranges.

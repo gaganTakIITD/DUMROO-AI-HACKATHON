@@ -2,29 +2,70 @@
 
 Dumroo Hackathon 2026 · Problem 3 · Healthcare
 
-Turns four raw CSV files of synthetic patient records into one de-identified dataset. It answers
-patient counts, and refuses the ones that could point to a person.
+Turns four raw CSV files of synthetic patient records into one pseudonymised dataset. It answers
+patient counts, and refuses counts that would single out fewer than 10 patients.
 
 > *How many patients aged 18 or over when they started metformin, with type 2 diabetes, had at least
 > one HbA1c above 5.7% after their first metformin date?*
 >
 > **Answer on the supplied data: 66**
 
-[Demo video](demo/demo.mp4) (90 s) · [Design and limits](docs/DESIGN.pdf) (one page) ·
-[Privacy](docs/PRIVACY.md)
+[Design, limits and AI log](docs/DESIGN.pdf) (one page) · [Privacy](docs/PRIVACY.md)
 
-## Run
+## Set up and run
 
-Python 3.10 or newer. One command, on any folder with the same layout:
+You need Python 3.10 or newer, Git, and the data folder. The first run creates `.venv` inside the project
+and installs DuckDB, FastAPI and Uvicorn, so it needs internet access that once.
+
+| Platform | Status |
+|---|---|
+| Ubuntu 22.04 and 24.04 | One-command build tested in fresh containers; tests not run there |
+| Other Linux | Build and tests run on Debian-based `python` images with Python 3.10 and 3.15 |
+| macOS | **Not tested.** The three libraries publish macOS packages for Intel and Apple silicon |
+| Windows | Native Windows **not tested**. In WSL, use the Ubuntu steps |
+
+**Ubuntu** (the same steps in WSL):
 
 ```sh
-./run.sh DATA_DIR          # Linux, macOS, WSL
-python run.py DATA_DIR     # any system
+sudo apt update
+sudo apt install -y git python3 python3-venv      # python3-venv is required
+git clone https://github.com/gaganTakIITD/DUMROO-AI-HACKATHON.git
+cd DUMROO-AI-HACKATHON
+./run.sh "/path/to/coherent-clinical-data-csv"
 ```
 
-The first run creates `.venv` and installs DuckDB, FastAPI and Uvicorn. It then builds the dataset
-(about 25 s on 1.9 million rows), answers the research question, and re-derives the answer from the
-raw files with separate code.
+**Other Linux:** install Git and Python 3.10 or newer, with its `venv` module, using your package manager.
+Then clone and run as above.
+
+**macOS** (not tested). Check `python3 --version`; if it is older than 3.10, install a newer one, for
+example with [Homebrew](https://brew.sh):
+
+```sh
+brew install git python@3.12
+git clone https://github.com/gaganTakIITD/DUMROO-AI-HACKATHON.git
+cd DUMROO-AI-HACKATHON
+python3.12 run.py "/path/to/coherent-clinical-data-csv"
+```
+
+**Windows** (not tested), in PowerShell with Python 3.10 or newer:
+
+```powershell
+python run.py "C:\path\to\coherent-clinical-data-csv"
+```
+
+### Your data folder
+
+Pass the folder as the argument; quote it if the path has spaces. It must hold `patients.csv`,
+`conditions.csv`, `medications.csv` and `observations.csv` with these columns (more are allowed):
+
+| File | Columns |
+|---|---|
+| `patients.csv` | `Id, BIRTHDATE, DEATHDATE, SSN, DRIVERS, PASSPORT, FIRST, LAST, MAIDEN, ADDRESS, GENDER, RACE, ETHNICITY` |
+| `conditions.csv`, `medications.csv` | `START, STOP, PATIENT, ENCOUNTER, CODE, DESCRIPTION` |
+| `observations.csv` | `DATE, PATIENT, ENCOUNTER, CODE, DESCRIPTION, VALUE, UNITS, TYPE` |
+
+Output goes to `out/` in the project; `--out FOLDER` after the data folder changes it. The command builds the
+dataset, answers the research question, and re-derives the answer from the raw files with separate code.
 
 Exit code: 0 success (a refused small count is a success), 1 the two answers disagree, 2 unusable
 input. On Windows, read `.venv/bin/` below as `.venv\Scripts\`.
@@ -49,7 +90,7 @@ py -3.13 -m venv .venv313
 |---|---|---|
 | Ingestion | All four files into DuckDB. Every rejected, removed, repaired or flagged line is logged with its reason, and the run stops if a line is unaccounted for | `out/audit_log.csv` |
 | Normalisation | `YYYY-MM-DD` dates, generic drug names, one unit per lab test; repeats, blanks and unknown patients handled, with a row count per rule | [Cleaning rules](#cleaning-rules) |
-| Privacy | Patient and encounter IDs become keyed stand-ins; names, addresses and government numbers are removed; ages replace birth dates | [Privacy](docs/PRIVACY.md) |
+| Privacy | Patient and encounter IDs become keyed stand-ins; names, addresses and government numbers are removed; ages replace birth dates; text is screened for known identifiers | [Privacy](docs/PRIVACY.md) |
 | Query API | Counts by diagnosis, drug or lab value; nothing under 10; combining answers is guarded | [Ask a question](#ask-a-question) |
 | Bad inputs | 13 bad rows and 5 hostile queries, each with the pipeline's response | `demo/break_it.py` |
 | Bonus: date shifting | One shift per patient across all four files. **Partly met:** days after a 90th birthday are also renumbered | [Design](docs/DESIGN.md) |
@@ -59,7 +100,7 @@ py -3.13 -m venv .venv313
 
 | File in `out/` | Contents |
 |---|---|
-| `clinical.duckdb` | The de-identified dataset |
+| `clinical.duckdb` | The pseudonymised dataset |
 | `audit_log.csv` | File, line, rule and reason for every affected row |
 | `report.md`, `report.json` | Rows per rule (0 = checked, nothing found), rows rewritten, blank fields |
 | `drug_names.csv` | Each drug description and the generic name given to it |
@@ -108,15 +149,19 @@ ollama pull qwen3:4b-instruct-2507-q4_K_M     # 2.5 GB, once
 .venv/bin/minicdp question "How many patients are taking clopidogrel?"
 ```
 
-The model only proposes a query. The code looks names up in the dataset and requires every word of
-the question to be accounted for, so "female", "not", "by age 50" or "all their readings" get a
-refusal. It can still misread, so the answer comes with how it was read. The model is sent the question, fixed instructions and a reply schema, never patient rows or
-counts. `OLLAMA_HOST` changes where questions go and `MINICDP_MODEL` which model reads them.
+The model only proposes a query. The code looks names up in the dataset and refuses questions with
+words or numbers it cannot account for, so "female", "not", "by age 50" or "all their readings" get a
+refusal. It can still misread, so the answer comes with how it was read.
+
+The model is sent the typed question, fixed instructions and a reply schema; loaded patient rows and
+result counts are not separately sent. It runs on this machine by default. `OLLAMA_HOST` changes the
+host, which then receives the typed question, and `MINICDP_MODEL` changes the model.
 
 Tested with `evals/run_eval.py` on the 56 questions in `evals/`: 30 of the 32 answerable ones
 answered correctly (the other two asked for a rewording), all 24 others refused, no wrong answers.
-About 5 s a question on 4 CPU cores. The checks were tightened after seeing many of these questions,
-so new phrasing will be asked to reword more often.
+About 5 s a question on 4 CPU cores. The questions and expected readings were written during
+development and the checks were tightened after seeing many of them, so new phrasing will be asked to
+reword more often.
 
 ## Cleaning rules
 
@@ -133,7 +178,7 @@ On the supplied data all 3,539 patients, 35,874 conditions and 371,210 medicatio
 | Keep records up to a year after death | Certificates and yearly summaries arrive late | 2,222 |
 | Keep same patient, drug and start | They differ in stop or cost, so are not repeats | 17,003 |
 | Keep conflicting results from one instant | Cannot tell which is right; "at least one" still works | 5,838 |
-| Remove text answers shared by under 10 patients | Rare text identifies people; ECG waveforms are unique | 2,233 |
+| Remove text answers shared by under 10 patients | Rare text can identify people; ECG waveforms are unique | 2,233 |
 | Remove rare test, diagnosis and ingredient names | The code stays; no count of 10 or more changes | 773 |
 | Keep two patients who share an SSN separate | Different names and birth dates (7 pairs) | 14 |
 | Keep blank `STOP`, `ENCOUNTER`, `DEATHDATE` | They mean ongoing, no visit, alive | |
@@ -143,7 +188,7 @@ On the supplied data all 3,539 patients, 35,874 conditions and 371,210 medicatio
 
 Also checked, with nothing to catch in the supplied data: blank, impossible, pre-birth, future or
 long-after-death dates; unknown or blank patient; blank, non-numeric or impossible results; unknown
-units; bad codes; identifiers typed into a code or value; malformed and empty lines; missing or
+units; bad codes; identifiers from `patients.csv` typed into a code or value; malformed and empty lines; missing or
 repeated columns. A medication with no name takes it from rows with the same code, and one with no
 code is kept if its name says which drug it is. Units and ranges are in
 [`minicdp/config.py`](minicdp/config.py).
