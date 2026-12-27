@@ -66,7 +66,7 @@ def main() -> None:
     parser.add_argument("--questions", type=Path, default=QUESTIONS)
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
-    cases = json.loads(args.questions.read_text())
+    cases = json.loads(args.questions.read_text(encoding="utf-8"))
     with connect(args.database) as con:
         catalogue = Catalogue.load(con)
     for model in args.models:

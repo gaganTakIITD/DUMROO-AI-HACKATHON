@@ -31,7 +31,7 @@ RESEARCH_QUESTION = ROOT / "queries" / "research_question.json"
 
 
 def _load_query(path: Path) -> CohortQuery:
-    return CohortQuery.model_validate_json(path.read_text())
+    return CohortQuery.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 def _ask(out_dir: Path, query: CohortQuery) -> int | None:

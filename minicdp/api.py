@@ -53,7 +53,7 @@ def create_app(database: Path, model: Model = ask_ollama) -> FastAPI:
 
     @app.get("/", include_in_schema=False, response_class=HTMLResponse)
     def page() -> str:
-        return PAGE.read_text()
+        return PAGE.read_text(encoding="utf-8")
 
     @app.get("/examples", include_in_schema=False)
     def example_questions() -> list[dict[str, str]]:

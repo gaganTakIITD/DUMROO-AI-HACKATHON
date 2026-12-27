@@ -397,7 +397,7 @@ def build(data_dir: Path, out_dir: Path, key_file: Path, as_of: date | None = No
             staging.replace(out_dir / DATABASE)
             # A new build is a new release of the dataset: its query history starts empty.
             (out_dir / HISTORY).unlink(missing_ok=True)
-            with (out_dir / "drug_names.csv").open("w", newline="") as handle:
+            with (out_dir / "drug_names.csv").open("w", newline="", encoding="utf-8") as handle:
                 writer = csv.writer(handle)
                 writer.writerow(["code", "source_description", "generic_name"])
                 writer.writerows(drug_rows)
@@ -407,8 +407,8 @@ def build(data_dir: Path, out_dir: Path, key_file: Path, as_of: date | None = No
                 + str(out_dir / "audit_log.csv").replace("'", "''")
                 + "' (HEADER)"
             )
-            (out_dir / "report.json").write_text(json.dumps(report, indent=2))
-            (out_dir / "report.md").write_text(markdown)
+            (out_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            (out_dir / "report.md").write_text(markdown, encoding="utf-8")
         finally:
             con.close()
     return report

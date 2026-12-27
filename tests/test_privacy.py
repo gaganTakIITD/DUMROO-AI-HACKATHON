@@ -9,13 +9,19 @@ from minicdp.query import CohortQuery, count_patients
 from minicdp.verify import independent_count
 
 QUESTION = CohortQuery.model_validate_json(
-    (__import__("pathlib").Path(__file__).parents[1] / "queries/research_question.json").read_text()
+    (__import__("pathlib").Path(__file__).parents[1] / "queries/research_question.json").read_text(
+        encoding="utf-8"
+    )
 )
 
 
 def _all_text(built) -> str:
     """Every value in the database and every other output file, as one string."""
-    parts = [p.read_text() for p in built.out.iterdir() if p.suffix in {".csv", ".json", ".md"}]
+    parts = [
+        p.read_text(encoding="utf-8")
+        for p in built.out.iterdir()
+        if p.suffix in {".csv", ".json", ".md"}
+    ]
     with built.connect() as con:
         for (table,) in con.execute("SHOW TABLES").fetchall():
             parts += [str(row) for row in con.execute(f"SELECT * FROM {table}").fetchall()]

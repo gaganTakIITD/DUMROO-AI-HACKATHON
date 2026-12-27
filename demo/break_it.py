@@ -51,7 +51,7 @@ class Attacker:
                 self._header[name] = next(csv.reader(handle))
 
     def add(self, title: str, name: str, row: dict[str, str] | list[str], expected: str) -> None:
-        with (self.data / f"{name}.csv").open("a", newline="") as handle:
+        with (self.data / f"{name}.csv").open("a", newline="", encoding="utf-8") as handle:
             if isinstance(row, dict):
                 csv.DictWriter(handle, self._header[name], extrasaction="ignore").writerow(row)
             else:
@@ -133,7 +133,7 @@ def attack_rows(work: Path, data: Path, question: CohortQuery, board: Scoreboard
     out = work / "broken"
     build(broken, out, work / "key")
 
-    with (out / "audit_log.csv").open(newline="") as handle:
+    with (out / "audit_log.csv").open(newline="", encoding="utf-8") as handle:
         audit = {}
         for r in csv.DictReader(handle):
             audit.setdefault((r["file"], int(r["line"])), []).append((r["action"], r["rule"]))
@@ -185,7 +185,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True)
     args = parser.parse_args()
-    question = CohortQuery.model_validate_json(RESEARCH_QUESTION.read_text())
+    question = CohortQuery.model_validate_json(RESEARCH_QUESTION.read_text(encoding="utf-8"))
     board = Scoreboard()
     with tempfile.TemporaryDirectory(prefix="minicdp-attack-") as scratch:
         out = attack_rows(Path(scratch), args.data, question, board)

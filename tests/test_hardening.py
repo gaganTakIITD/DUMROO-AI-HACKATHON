@@ -21,7 +21,11 @@ def answer(built):
 
 
 def everything(built) -> str:
-    parts = [p.read_text() for p in built.out.iterdir() if p.suffix in {".csv", ".json", ".md"}]
+    parts = [
+        p.read_text(encoding="utf-8")
+        for p in built.out.iterdir()
+        if p.suffix in {".csv", ".json", ".md"}
+    ]
     with built.connect() as con:
         for (table,) in con.execute("SHOW TABLES").fetchall():
             parts += [str(row) for row in con.execute(f"SELECT * FROM {table}").fetchall()]
@@ -103,7 +107,7 @@ def test_names_on_an_unreadable_patient_line_are_still_screened(make_build, tmp_
     folder = standard(tmp_path / "data")
     note_from_many(folder, "spoke to Zyxwvut today")
     data = folder.write()
-    with (data / "patients.csv").open("a") as handle:
+    with (data / "patients.csv").open("a", encoding="utf-8") as handle:
         handle.write("abc,1970-01-01,,999-11-2222,Zyxwvut\n")  # too few columns
     folder.write = lambda: data
     assert "zyxwvut" not in everything(make_build(folder))
@@ -114,11 +118,11 @@ def test_extra_columns_cannot_clash_with_internal_names(make_build, tmp_path):
     folder.rows["patients"].append(dict(folder.rows["patients"][0]))
     data = folder.write()
     for path in data.glob("*.csv"):
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         lines = [lines[0] + ",line,n,rule,birth,copy_no,CODE_"] + [
             row + ",1,2,999-00-0007,x,y,z" for row in lines[1:]
         ]
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     folder.write = lambda: data
 
     built = make_build(folder)
@@ -131,7 +135,10 @@ def test_a_repeated_column_is_reported_cleanly(make_build, tmp_path):
     folder = standard(tmp_path / "data")
     data = folder.write()
     path = data / "conditions.csv"
-    path.write_text(path.read_text().replace("DESCRIPTION", "DESCRIPTION,CODE", 1))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("DESCRIPTION", "DESCRIPTION,CODE", 1),
+        encoding="utf-8",
+    )
     folder.write = lambda: data
     with pytest.raises(InputError, match="more than once"):
         make_build(folder)
@@ -188,7 +195,7 @@ def test_line_numbers_survive_fields_that_span_lines(make_build, tmp_path):
     folder.lab(patient, "two\n\nlines and a blank", code="4444-4", kind="text", unit="")
     folder.lab(patient, "")
     built = make_build(folder)
-    line = (folder.path / "observations.csv").read_text().splitlines()
+    line = (folder.path / "observations.csv").read_text(encoding="utf-8").splitlines()
     assert built.rules_on("observations.csv", len(line)) == {"obs.blank_value"}
 
 
@@ -244,7 +251,7 @@ def test_owner_still_sees_a_large_count_that_researchers_are_refused(make_build,
         folder.rows[table] = [r for r in rows if r.get("PATIENT", r.get("Id")) in keep]
     built = make_build(folder)
     query = tmp_path / "question.json"
-    query.write_text(QUESTION.model_dump_json())
+    query.write_text(QUESTION.model_dump_json(), encoding="utf-8")
 
     assert answer(built) is None
     code = main(["verify", str(query), "--data", str(built.data), "--out", str(built.out),

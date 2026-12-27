@@ -128,7 +128,7 @@ class Ledger:
     def _released(self) -> list[int]:
         if not self._path.exists():
             return []
-        return [int(line, 16) for line in self._path.read_text().split()]
+        return [int(line, 16) for line in self._path.read_text(encoding="utf-8").split()]
 
     @staticmethod
     def _split(cells: list[int], group: int) -> list[int]:
@@ -145,7 +145,7 @@ class Ledger:
             if any(part.bit_count() < MIN_COHORT for part in self._split(cells, group)):
                 return False
             if group not in released:
-                with self._path.open("a") as handle:
+                with self._path.open("a", encoding="utf-8") as handle:
                     handle.write(f"{group:x}\n")
         return True
 

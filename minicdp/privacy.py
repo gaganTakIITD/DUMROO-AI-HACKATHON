@@ -32,9 +32,9 @@ def load_key(key_file: Path) -> bytes:
     if not key_file.exists():
         key_file.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w") as handle:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(secrets.token_hex(32))
-    key = key_file.read_text().strip()
+    key = key_file.read_text(encoding="utf-8").strip()
     if len(key) < 32:
         raise ValueError(f"{key_file} is too short to be a key; delete it to make a new one")
     return key.encode()

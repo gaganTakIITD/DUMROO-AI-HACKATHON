@@ -62,7 +62,7 @@ class Folder:
     def write(self) -> Path:
         self.path.mkdir(parents=True, exist_ok=True)
         for table, rows in self.rows.items():
-            with (self.path / f"{table}.csv").open("w", newline="") as handle:
+            with (self.path / f"{table}.csv").open("w", newline="", encoding="utf-8") as handle:
                 writer = csv.DictWriter(handle, REQUIRED_COLUMNS[table])
                 writer.writeheader()
                 writer.writerows(rows)
@@ -94,7 +94,7 @@ class Built:
         return Ledger(con, self.out / "test_history.txt")
 
     def audit(self) -> list[tuple[str, int, str]]:
-        with (self.out / "audit_log.csv").open(newline="") as handle:
+        with (self.out / "audit_log.csv").open(newline="", encoding="utf-8") as handle:
             return [(r["file"], int(r["line"]), r["rule"]) for r in csv.DictReader(handle)]
 
     def rules_on(self, file: str, line: int) -> set[str]:

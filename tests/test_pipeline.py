@@ -53,10 +53,10 @@ def test_malformed_line_is_logged_and_line_numbers_stay_right(make_build, tmp_pa
     patient = folder.rows["patients"][0]["Id"]
     data = folder.write()
     path = data / "observations.csv"
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     lines.insert(1, "only,three,fields")  # becomes line 2
     lines.append(f"2099-01-01,{patient},,{HBA1C},x,6,%,numeric")  # last line
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     folder.write = lambda: data  # keep the hand-edited file
 
     built = make_build(folder)
@@ -159,7 +159,7 @@ def test_swallowed_lines_stop_the_run(make_build, tmp_path):
 def test_missing_column_stops_the_run(make_build, tmp_path):
     folder = standard(tmp_path / "data")
     data = folder.write()
-    (data / "conditions.csv").write_text("START,PATIENT\n")
+    (data / "conditions.csv").write_text("START,PATIENT\n", encoding="utf-8")
     folder.write = lambda: data
     with pytest.raises(InputError, match="missing columns"):
         make_build(folder)
