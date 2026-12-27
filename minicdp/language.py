@@ -53,6 +53,10 @@ _CANNOT = re.compile(
     r"median|between|before|within|until|during|while|younger|dead|died|death|deceased|alive|list|"
     r"names?|how often|how long)\b|\b(aged?|ages) (under|below|less than)\b|\bunder (the )?age\b"
     r"|\bmore than (once|one)\b|\bfirst (drug|medicine|medication|diagnosis)\b"
+    # "first HbA1c" or "all their readings": a query only asks whether any result qualifies.
+    r"|\bfirst (?:\w+ ){0,2}?(hba1c|a1c|ldl|hdl|cholesterol|bmi|pressure|reading|result|test|value)"
+    r"|\ball (of )?(their|his|her|the|its)\b(?! patients| people)|\ball (below|above|under|over)\b"
+    r"|\ball (hba1c|a1c|ldl|hdl|readings?|results?|values?|tests?)\b|\b(are|were|was|is) all\b"
 )
 
 
@@ -61,6 +65,7 @@ _HARMLESS = re.compile(r"\bor (over|older|more|above|greater|higher)\b|\bwhite b
 
 
 Op = Literal[">", ">=", "<", "<="]
+_STARTING = re.compile(r"\b(start(s|ed|ing)?|began|begin(s|ning)?|begun|initiat\w+)\b")
 
 
 # Words that fix the direction of a comparison, so the model cannot quietly flip one.
@@ -68,12 +73,14 @@ Op = Literal[">", ">=", "<", "<="]
 _BEFORE: dict[Op, str] = {
     "<=": r"at most|up to|no more than|<=|\u2264",
     ">=": r"at least|no less than|>=|\u2265",
-    ">": r"above|over|higher than|greater than|more than|exceed(?:s|ed|ing)?|>",
+    ">": r"above|over|higher than|greater than|more than|older than|exceed(?:s|ed|ing)?|>",
     "<": r"below|under|less than|lower than|younger than|<",
 }
 
 
-_AFTER = r"(?:years? )?(?:of age )?or (?:higher|more|above|over|greater|older)|and (?:above|over)"
+_AFTER = (
+    r"(?:years? )?(?:of age )?or (?:higher|more|above|over|greater|older)|and (?:above|over)|\+"
+)
 
 
 # Words that carry no condition of their own. Anything not here, not a number and not part of
@@ -190,8 +197,17 @@ def _apply_wording(question: str, query: CohortQuery) -> list[str]:
     """Where the question's own words settle a comparison, they win over the model."""
     problems = []
     for drug in query.drugs:
-        if drug.min_age_at_first and _direction(question, drug.min_age_at_first) in ("<", "<="):
+        if not (age := drug.min_age_at_first):
+            continue
+        asked = _direction(question, age)
+        if asked in ("<", "<="):
             problems.append("I can only count people at or above an age, not below it.")
+        elif asked is None:  # "by 50" or "at 50" must not become "50 or over"
+            problems.append(f"I can't tell which ages you mean; try '{age} or over'.")
+        elif not _STARTING.search(question.lower()):  # age now is not age at the first dose
+            problems.append(
+                f"I only know the age a drug was started at; try 'started at {age} or over'."
+            )
     for lab in query.labs:
         if asked := _direction(question, lab.value):
             lab.op = asked

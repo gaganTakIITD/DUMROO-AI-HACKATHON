@@ -2,7 +2,7 @@
 
 Every row is given at most one rejecting rule (the first that matches). Rejected and
 removed rows go to the audit table; the rest are written to clean_<table>.
-Dates are still the true dates here; shifting happens later, in privacy.py.
+Dates are still the true dates here; shifting happens later, in release.py.
 """
 
 from __future__ import annotations

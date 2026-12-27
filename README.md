@@ -94,9 +94,10 @@ A query is a list of criteria that must all hold:
 
 No route returns a row, and there is no free-form SQL.
 
-`minicdp verify query.json --data DATA_DIR` double-checks any query against the raw files. It is for
-the data owner: it shows a count of 10 or more even when a researcher would be refused it, and says
-so. Counts under 10 are never shown.
+`.venv/bin/minicdp verify query.json --data DATA_DIR` double-checks any query against the raw files.
+It is for the data owner: it shows a count of 10 or more even when a researcher would be refused it,
+and says so. Counts under 10 are never shown. An answer it shows that a researcher could also have had
+is recorded in the history.
 
 ### Plain English (optional)
 
@@ -104,23 +105,18 @@ Needs [Ollama](https://ollama.com/download). JSON queries work without it.
 
 ```sh
 ollama pull qwen3:4b-instruct-2507-q4_K_M     # 2.5 GB, once
-.venv/bin/minicdp question "How many stroke patients are taking clopidogrel?"
+.venv/bin/minicdp question "How many patients are taking clopidogrel?"
 ```
 
 The model only proposes a query. The code looks names up in the dataset and requires every word of
-the question to be accounted for, so "female", "not" or "from Boston" get a refusal, never a broader
-answer. The model is sent the question, fixed instructions and a reply schema, never patient rows or
+the question to be accounted for, so "female", "not", "by age 50" or "all their readings" get a
+refusal. It can still misread, so the answer comes with how it was read. The model is sent the question, fixed instructions and a reply schema, never patient rows or
 counts. `OLLAMA_HOST` changes where questions go and `MINICDP_MODEL` which model reads them.
 
-Tested with `evals/run_eval.py` on 56 questions, 4 CPU cores:
-
-| Model | Answered correctly | Refused when it should | Wrong answers | Median wait |
-|---|---:|---:|---:|---:|
-| `qwen3:4b-instruct` (default) | 30 of 32 | 24 of 24 | 0 | 7–13 s |
-| `gemma4:e2b` | 30 of 32 | 24 of 24 | 0 | 4–7 s |
-
-The checks were tightened after seeing many of these questions, so new phrasing will be asked to
-reword more often.
+Tested with `evals/run_eval.py` on the 56 questions in `evals/`: 30 of the 32 answerable ones
+answered correctly (the other two asked for a rewording), all 24 others refused, no wrong answers.
+About 5 s a question on 4 CPU cores. The checks were tightened after seeing many of these questions,
+so new phrasing will be asked to reword more often.
 
 ## Cleaning rules
 
@@ -163,9 +159,10 @@ files have no quoted fields.
 ## Tests
 
 ```sh
-.venv/bin/pip install -e '.[dev]' && .venv/bin/pytest     # 143 tests on made-up data
+.venv/bin/pip install -e '.[dev]' && .venv/bin/pytest     # 154 tests on made-up data
 .venv/bin/python demo/break_it.py --data DATA_DIR
 ./demo/demo.sh DATA_DIR                                   # build, HTTP API, attacks
+.venv/bin/python evals/refusal_rate.py                    # how often large queries are refused
 ```
 
 ## Layout
@@ -173,6 +170,7 @@ files have no quoted fields.
 | Module in `minicdp/` | Job |
 |---|---|
 | `config.py` | Every rule, unit, range and threshold |
+| `db.py` | Small DuckDB helpers |
 | `ingest.py` | CSV files to staging, every line accounted for |
 | `clean.py`, `drugs.py` | Validation, normalisation, generic drug names |
 | `privacy.py` | Keyed IDs, date shift, identifier matching |

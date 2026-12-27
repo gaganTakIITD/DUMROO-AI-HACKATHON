@@ -90,7 +90,7 @@ LABS: dict[str, Lab] = {
     "1751-7": Lab("g/dL", 0.5, 7, _G_PER_L),  # albumin
     # The Coherent files give these two each other's unit labels.
     "2885-2": Lab("g/dL", 2, 15, _G_PER_L, mislabel_factor=0.1),  # total protein
-    "10834-0": Lab("g/dL", 0.5, 10, _G_PER_L, mislabel_factor=1.0),  # globulin
+    "10834-0": Lab("g/dL", 1.0, 10, _G_PER_L, mislabel_factor=1.0),  # globulin
     "33914-3": Lab("mL/min/{1.73_m2}", 0, 250, {"mL/min": (1.0, 0.0)}),  # eGFR
     "29463-7": Lab("kg", 0.2, 650, {"[lb_av]": (0.45359237, 0.0), "lb": (0.45359237, 0.0),
                                     "g": (0.001, 0.0)}),

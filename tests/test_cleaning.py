@@ -56,6 +56,7 @@ def test_exact_repeat_is_removed_once(make_build, tmp_path):
         ("2885-2", "68.6", "g/dL", 6.86, "obs.unit_mislabelled"),
         ("10834-0", "2.7", "g/L", 2.7, "obs.unit_mislabelled"),
         ("10834-0", "27", "g/L", 2.7, "obs.unit_converted"),
+        ("10834-0", "5.5", "g/L", 5.5, "obs.unit_mislabelled"),  # not 0.55
         ("1742-6", "30", "[iU]/L", 30.0, "obs.unit_renamed"),
     ],
 )

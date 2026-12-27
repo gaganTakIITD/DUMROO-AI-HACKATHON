@@ -19,11 +19,11 @@ Ages are worked out from true dates **before** shifting. Shifting moves leap day
 recomputed afterwards can be a year wrong on a birthday. The research answer is the same for every
 key, and a test checks it.
 
-Identifiers are recognised however they are punctuated, including when typed as a number; names and
-street addresses as whole words. Everything about to be published is searched again, and one hit
-publishes nothing.
+ID numbers are recognised however they are punctuated, including when typed as a number; names and
+street addresses as whole words. All released text is searched again, and one hit publishes nothing.
 
-Not searched for: city and ZIP inside free text (their columns are removed), people who are not in
+Not searched for when typed into a result or note: birth and death dates, birthplace, city, county,
+ZIP and coordinates. Their own columns are removed. Also not recognised: people who are not in
 `patients.csv`, nicknames and initials. The 10-patient rule for free text is the backstop.
 
 ## Several queries that together reveal one person
@@ -43,7 +43,8 @@ Supporting limits: no date filters, coarse age bands, lab thresholds to one deci
 refusal message, and a catalogue with rounded counts.
 
 **The cost.** Each answer cuts the cells finer, so later queries are refused more often and whoever
-asks first is served first. A large count is also refused if fewer than 10 other patients would be
+asks first is served first. It bites quickly: after the research question and a couple of large
+queries, most others are refused (`evals/refusal_rate.py`). A large count is also refused if fewer than 10 other patients would be
 left over. The data owner, who holds the raw files, can still check such a number with
 `minicdp verify`, which labels it as not for researchers.
 

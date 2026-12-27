@@ -29,8 +29,8 @@ question (web page, terminal, API) → query → count → disclosure guard → 
 | Limit | Detail |
 |---|---|
 | Date-shift bonus only partly met | Days after a 90th birthday are also renumbered (525 patients, 269,004 rows), so record spans cannot reveal ages over 89 |
-| The guard over-refuses | In random orders of 15 large queries after the research question, the 2nd was answered 80% of the time, the 3rd 40%, the 4th 20%. Checking pairs only refuses none of them but misses four-query attacks |
-| Pseudonymised, not anonymous | City and ZIP inside free text are not searched; 7 very old patients can still read as 92–93; query history resets on rebuild |
+| The guard over-refuses | With the 15 largest groups asked in random order after the research question, the 2nd query was answered 95% of the time, the 3rd 20%, the 4th 15% (`evals/refusal_rate.py`). Checking pairs only would refuse less but misses four-query attacks |
+| Pseudonymised, not anonymous | Birth dates, city and ZIP typed into a result or note are not searched for; 7 very old patients can still read as 92–93; query history resets on rebuild |
 | Drug names | Taken from text and a brand table, not RxNorm; rare ones are removed (415 medication rows) |
 | Multi-line fields | Judged by comma count: a short damaged line swallowed by stray quotes is accepted and flagged, a comma-rich real value is rejected, stray quotes in different columns stop the run |
 | Questions | Diagnoses, drugs, lab thresholds and age at first dose joined by "and"; no text results; the model can misread |

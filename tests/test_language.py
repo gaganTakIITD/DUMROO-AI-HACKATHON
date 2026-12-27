@@ -173,3 +173,31 @@ def test_example_questions_come_from_the_loaded_data(make_build, tmp_path):
 def test_the_research_question_is_offered_when_the_data_can_answer_it(built):
     client = TestClient(create_app(built.out / DATABASE, model=lambda _: RIGHT))
     assert client.get("/examples").json()[0]["label"] == "The research question"
+
+
+@pytest.mark.parametrize(
+    ("question", "reply"),
+    [
+        ("Patients with all their HbA1c readings below 6?",
+         proposal(labs=[("HbA1c", "<", 6, "")])),
+        ("How many patients have HbA1c results that are all above 6?",
+         proposal(labs=[("HbA1c", ">", 6, "")])),
+        ("How many patients had a first HbA1c reading above 7?",
+         proposal(labs=[("HbA1c", ">", 7, "")])),
+        ("How many patients started metformin by age 50?", proposal(drugs=[("metformin", 50)])),
+        ("How many patients started metformin at age 50?", proposal(drugs=[("metformin", 50)])),
+        ("How many patients over 50 take metformin?", proposal(drugs=[("metformin", 50)])),
+    ],
+)  # fmt: skip
+def test_a_narrower_question_is_never_answered_as_a_broader_one(catalogue, question, reply):
+    with pytest.raises(NotUnderstood):
+        read(catalogue, question, reply)
+
+
+@pytest.mark.parametrize(
+    "wording", ["at 50 or older", "when at least 50 years old", "over the age of 50", "at 50+"]
+)
+def test_age_at_first_dose_is_understood_when_the_words_say_so(catalogue, wording):
+    question = f"How many patients started metformin {wording}?"
+    found = read(catalogue, question, proposal(drugs=[("metformin", 50)]))
+    assert found.query.drugs[0].min_age_at_first == 50
