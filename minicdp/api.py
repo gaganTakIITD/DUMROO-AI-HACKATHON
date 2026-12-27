@@ -1,11 +1,21 @@
-"""HTTP query API. Run with `minicdp serve`; interactive docs at /docs."""
+"""HTTP query API. Run with `minicdp serve`: a question box at /, interactive docs at /docs."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
+from minicdp.language import (
+    Catalogue,
+    Model,
+    ModelUnavailable,
+    NotUnderstood,
+    ask_ollama,
+    interpret,
+)
 from minicdp.query import (
     HISTORY,
     REFUSAL,
@@ -17,11 +27,40 @@ from minicdp.query import (
     counts_by,
 )
 
+PAGE = Path(__file__).with_name("ask.html")
 
-def create_app(database: Path) -> FastAPI:
+
+class Question(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=5, max_length=500)
+
+
+def create_app(database: Path, model: Model = ask_ollama) -> FastAPI:
     app = FastAPI(title="Mini Clinical Data Platform", version="1.0.0")
     db = connect(database)
     ledger = Ledger(db, database.parent / HISTORY)
+    with db.cursor() as cursor:
+        catalogue = Catalogue.load(cursor)
+
+    @app.get("/", include_in_schema=False, response_class=HTMLResponse)
+    def page() -> str:
+        return PAGE.read_text()
+
+    @app.post("/ask", response_model=None)
+    def ask(body: Question) -> dict | JSONResponse:
+        """A question in plain English. A local model reads it; the usual rules apply."""
+        try:
+            found = interpret(body.question, catalogue, model)
+        except NotUnderstood as error:
+            return JSONResponse({"problems": error.problems}, status_code=422)
+        except ModelUnavailable as error:
+            return JSONResponse({"problems": [str(error)]}, status_code=503)
+        answer = {"understood_as": found.understood_as, "query": found.query.model_dump()}
+        with db.cursor() as cursor:
+            patients = count_patients(cursor, found.query, ledger)
+        if patients is None:
+            return JSONResponse({"detail": REFUSAL, **answer}, status_code=403)
+        return {"patients": patients, **answer}
 
     @app.post("/count")
     def count(query: CohortQuery) -> dict[str, int]:

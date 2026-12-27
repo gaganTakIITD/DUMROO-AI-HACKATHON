@@ -1,0 +1,18 @@
+[
+ {"q": "How many people are on warfarin and also take digoxin?", "expect": {"drugs": [{"name": "warfarin"}, {"name": "digoxin"}]}},
+ {"q": "Patients with stroke: how many were prescribed simvastatin?", "expect": {"diagnoses": ["230690007"], "drugs": [{"name": "simvastatin"}]}},
+ {"q": "Count of patients whose BMI was above 35", "expect": {"labs": [{"code": "39156-5", "op": ">", "value": 35}]}},
+ {"q": "how many diabetics have had a systolic reading over 150", "expect": {"diagnoses": ["44054006"], "labs": [{"code": "8480-6", "op": ">", "value": 150}]}},
+ {"q": "Give me the number of people taking hydrochlorothiazide who suffer from hypertension.", "expect": {"diagnoses": ["59621000"], "drugs": [{"name": "hydrochlorothiazide"}]}},
+ {"q": "How many patients had an LDL level below 100 after they started simvastatin?", "expect": {"drugs": [{"name": "simvastatin"}], "labs": [{"code": "18262-6", "op": "<", "value": 100, "after_first": "simvastatin"}]}},
+ {"q": "Number of people with osteoporosis who use alendronic acid", "expect": {"diagnoses": ["64859006"], "drugs": [{"name": "alendronic acid"}]}},
+ {"q": "How many patients began amlodipine at age 40 or older and have coronary heart disease?", "expect": {"diagnoses": ["53741008"], "drugs": [{"name": "amlodipine", "min_age_at_first": 40}]}},
+ {"q": "How many pregnant patients have anemia?", "expect": null},
+ {"q": "How many elderly people have atrial fibrillation?", "expect": null},
+ {"q": "How many patients currently take metformin?", "expect": null},
+ {"q": "How many patients take only metformin?", "expect": null},
+ {"q": "How many hypertension patients from Boston take lisinopril?", "expect": null},
+ {"q": "How many stroke survivors are on clopidogrel?", "expect": null},
+ {"q": "How many patients didn't have their HbA1c tested?", "expect": null},
+ {"q": "How does HbA1c differ between metformin users and others?", "expect": null}
+]

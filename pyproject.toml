@@ -17,6 +17,7 @@ minicdp = "minicdp.cli:main"
 
 [tool.setuptools]
 packages = ["minicdp"]
+package-data = { minicdp = ["ask.html"] }
 
 [tool.ruff]
 line-length = 100

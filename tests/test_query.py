@@ -92,5 +92,6 @@ def test_api_treats_injection_as_a_plain_string(client):
 
 
 def test_api_has_no_route_that_returns_records(client):
-    assert set(client.get("/openapi.json").json()["paths"]) == {"/count", "/counts/{grouping}"}
+    paths = set(client.get("/openapi.json").json()["paths"])
+    assert paths == {"/ask", "/count", "/counts/{grouping}"}
     assert client.get("/counts/patients").status_code == 422

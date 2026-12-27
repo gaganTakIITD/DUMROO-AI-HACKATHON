@@ -30,7 +30,33 @@ On Windows: `python -m venv .venv`, `.venv\Scripts\pip install -e .`, then
 `.secrets/pseudonym.key` is created on first run. It drives the made-up IDs and date shifts: keep
 it to get the same IDs next time, and never give it to researchers (or set `MINICDP_KEY`).
 
-## Ask questions
+## Ask in plain English
+
+A small model running on your own computer (through [Ollama](https://ollama.com/download))
+turns a sentence into a query. Install Ollama once, then:
+
+```sh
+ollama pull qwen3:4b-instruct-2507-q4_K_M          # 2.5 GB, once
+.venv/bin/minicdp serve                            # open http://127.0.0.1:8000 and type
+.venv/bin/minicdp question "How many stroke patients are taking clopidogrel?"
+```
+
+The page has two tabs: **Plain English**, and **Build a query** (dropdowns that write the JSON,
+which you can edit). The terminal command needs no page. JSON queries work without Ollama.
+
+The model only proposes a query; plain code decides ([`language.py`](minicdp/language.py)):
+
+- It sees the sentence only. No patient data, codes or results ever reach it.
+- Names are looked up in the dataset's catalogue, not taken from the model.
+- **Every word must be accounted for**: a term that made it into the query, a number that was
+  used, or ordinary filler. "female", "not", "children" or "from Boston" get a refusal, never a
+  silently broader answer.
+- The reading is shown back, and the same refusal rules apply to the count.
+
+`MINICDP_MODEL` picks another Ollama model; `OLLAMA_HOST` another address (questions are sent
+there, so keep it local).
+
+## Ask with JSON
 
 ```sh
 .venv/bin/minicdp ask queries/research_question.json
@@ -99,6 +125,7 @@ ingredient names. Each lab test has one unit.
 
 | File | Job |
 |---|---|
+| `language.py`, `ask.html` | Plain English → query, and the question page |
 | `config.py` | Every rule, unit, range and threshold |
 | `ingest.py` | CSV → staging; every line is accounted for |
 | `clean.py` | Validation and normalization (one SQL step per file) |

@@ -1,0 +1,16 @@
+[
+ {"q": "I need the number of patients suffering from high blood pressure who take amlodipine.", "expect": {"diagnoses": ["59621000"], "drugs": [{"name": "amlodipine"}]}},
+ {"q": "Among people with diabetes, how many have had a haemoglobin A1c of 7 or more?", "expect": {"diagnoses": ["44054006"], "labs": [{"code": "4548-4", "op": ">=", "value": 7}]}},
+ {"q": "how many ppl with afib take digoxin", "expect": {"diagnoses": ["49436004"], "drugs": [{"name": "digoxin"}]}},
+ {"q": "Count those who began simvastatin when they were at least 50 years old.", "expect": {"drugs": [{"name": "simvastatin", "min_age_at_first": 50}]}},
+ {"q": "After going on lisinopril, how many patients had a diastolic pressure higher than 90?", "expect": {"drugs": [{"name": "lisinopril"}], "labs": [{"code": "8462-4", "op": ">", "value": 90, "after_first": "lisinopril"}]}},
+ {"q": "Number of patients whose HDL cholesterol was under 40", "expect": {"labs": [{"code": "2085-9", "op": "<", "value": 40}]}},
+ {"q": "How many patients with prediabetes are also obese?", "expect": {"diagnoses": ["15777000", "162864005"]}},
+ {"q": "What's the count of clopidogrel users who have had a stroke and have hypertension?", "expect": {"diagnoses": ["230690007", "59621000"], "drugs": [{"name": "clopidogrel"}]}},
+ {"q": "How many children have asthma?", "expect": null},
+ {"q": "How many people developed diabetes within two years of starting hydrochlorothiazide?", "expect": null},
+ {"q": "Which drug is most common among stroke patients?", "expect": null},
+ {"q": "How many patients with hypertension don't take any medication?", "expect": null},
+ {"q": "What percentage of diabetics take metformin?", "expect": null},
+ {"q": "How many patients aged over 60 have hypertension?", "expect": null}
+]

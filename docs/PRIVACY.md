@@ -55,6 +55,13 @@ The guarantee that survives outside knowledge is differential privacy: noise in 
 a budget per researcher. I would add it for real data. I left it out because the brief wants an
 exact answer.
 
+## Plain-English questions
+
+The question goes only to a model on the same machine (Ollama), which returns a query and sees no
+data. Code checks the query, and the count goes through the same guard as a JSON query, so the
+model cannot widen what is released. Questions are not stored or logged. Pointing `OLLAMA_HOST` at
+another machine would send questions there.
+
 ## The dataset itself
 
 It is **pseudonymised, not anonymous**. Rows for one person are still linked, and a rare

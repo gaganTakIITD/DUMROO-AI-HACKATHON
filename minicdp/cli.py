@@ -1,4 +1,4 @@
-"""Command line: run, ask, serve, verify."""
+"""Command line: run, ask, question, serve, verify."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from minicdp.config import MIN_COHORT
 from minicdp.ingest import InputError
+from minicdp.language import Catalogue, ModelUnavailable, NotUnderstood, interpret
 from minicdp.pipeline import DATABASE, LeakError, build
 from minicdp.query import (
     HISTORY,
@@ -70,6 +71,22 @@ def _run(args: argparse.Namespace) -> int:
     return _check(args.out, args.data, _load_query(args.query), args.as_of)
 
 
+def _question(args: argparse.Namespace) -> int:
+    """Ask in plain English. Exit code: 0 answered, 2 not understood, 3 refused."""
+    with connect(args.out / DATABASE) as con:
+        try:
+            found = interpret(args.text, Catalogue.load(con))
+        except (NotUnderstood, ModelUnavailable) as error:
+            print(f"I can't answer that. {error}", file=sys.stderr)
+            return 2
+    print("Understood as patients who:")
+    for line in found.understood_as:
+        print(f"  - {line}")
+    patients = _ask(args.out, found.query)
+    print(REFUSAL if patients is None else f"{patients} patients")
+    return 3 if patients is None else 0
+
+
 def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -97,6 +114,9 @@ def _parser() -> argparse.ArgumentParser:
     ask = command("ask", "count patients for a query file")
     ask.add_argument("query", type=Path)
 
+    question = command("question", "ask in plain English (needs Ollama)")
+    question.add_argument("text")
+
     verify = command("verify", "re-derive a query's answer from the raw files and compare")
     verify.add_argument("query", type=Path, nargs="?", default=RESEARCH_QUESTION)
     verify.add_argument("--data", type=Path, required=True)
@@ -115,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run(args)
         if args.command == "serve":
             return _serve(args)
+        if args.command == "question":
+            return _question(args)
         if args.command == "verify":
             return _check(args.out, args.data, _load_query(args.query), args.as_of)
         patients = _ask(args.out, _load_query(args.query))

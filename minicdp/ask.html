@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask the clinical dataset</title>
+<style>
+  :root { color-scheme: light dark; --ok: #0a7a2f; --no: #bb2d26; --accent: #1d6fc9; --line: #8884; }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 720px; margin: 0 auto; padding: 32px 16px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 18px 0 6px; }
+  .muted { opacity: .72; font-size: 14px; }
+  textarea, select, input { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; max-width: 100%; }
+  textarea { width: 100%; }
+  textarea.code { font: 13px/1.5 ui-monospace, monospace; }
+  #value { width: 7em; }
+  button { font: inherit; padding: 7px 14px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+  button.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .6; cursor: wait; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 18px 0 14px; }
+  .tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; }
+  .tabs button[aria-selected="true"] { border-bottom-color: var(--accent); font-weight: 700; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+  .row select.wide { flex: 1; min-width: 200px; }
+  .examples button { font-size: 13px; padding: 4px 9px; }
+  .chip { font-size: 13px; padding: 3px 8px; }
+  #result { margin-top: 20px; border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .count { font-size: 40px; font-weight: 700; color: var(--ok); line-height: 1.1; }
+  .refused { color: var(--no); }
+</style>
+
+<h1>Ask the clinical dataset</h1>
+<div class="muted">Patient counts only. Small groups are refused.</div>
+
+<div class="tabs" role="tablist">
+  <button id="tab-english" role="tab" aria-selected="true">Plain English</button>
+  <button id="tab-json" role="tab" aria-selected="false">Build a query</button>
+</div>
+
+<section id="english">
+  <textarea id="question" rows="3" maxlength="500" aria-label="Your question"
+    placeholder="How many patients with diabetes had an HbA1c above 7?"></textarea>
+  <div class="row"><button id="ask" class="main">Count patients</button>
+    <span class="muted">A model on this computer reads the question. It never sees patient data.</span></div>
+  <div class="row examples" id="examples"></div>
+</section>
+
+<section id="json" hidden>
+  <h2>Diagnosis</h2>
+  <div class="row"><select id="diagnosis" class="wide" aria-label="Diagnosis"></select>
+    <button id="add-diagnosis">Add</button></div>
+  <h2>Drug</h2>
+  <div class="row"><select id="drug" class="wide" aria-label="Drug"></select>
+    <select id="age" aria-label="Youngest age at first dose"></select>
+    <button id="add-drug">Add</button></div>
+  <h2>Lab result</h2>
+  <div class="row"><select id="lab" class="wide" aria-label="Lab test"></select></div>
+  <div class="row">
+    <select id="op" aria-label="Comparison"><option value="&gt;">above</option>
+      <option value="&gt;=">at least</option><option value="&lt;">below</option>
+      <option value="&lt;=">at most</option></select>
+    <input id="value" type="number" step="0.1" aria-label="Value" placeholder="value">
+    <select id="after" aria-label="Only after this drug"></select>
+    <button id="add-lab">Add</button></div>
+  <h2>Query as JSON <span class="muted">(all conditions must hold; you can edit it)</span></h2>
+  <textarea id="query" class="code" rows="14" aria-label="Query as JSON" spellcheck="false"></textarea>
+  <div class="row"><button id="run" class="main">Count patients</button>
+    <button id="clear">Clear</button></div>
+</section>
+
+<div id="result" hidden aria-live="polite"></div>
+<p class="muted"><a href="/docs">API docs</a> (needs internet)</p>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const empty = () => ({ diagnoses: [], drugs: [], labs: [] });
+  const show = query => { $("query").value = JSON.stringify(query, null, 2); };
+  const node = (tag, text, cls) => {
+    const el = $("result").appendChild(document.createElement(tag));
+    el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  };
+
+  function tab(name) {
+    for (const t of ["english", "json"]) {
+      $(t).hidden = t !== name;
+      $("tab-" + t).setAttribute("aria-selected", t === name);
+    }
+    $("result").hidden = true;
+  }
+
+  async function send(url, body, button, waiting) {
+    const out = $("result");
+    button.disabled = true; out.hidden = false; out.textContent = waiting;
+    try {
+      const reply = await fetch(url, { method: "POST",
+        headers: { "Content-Type": "application/json" }, body });
+      const data = await reply.json();
+      out.textContent = "";
+      if (data.patients !== undefined) { node("div", data.patients, "count"); node("div", "patients"); }
+      if (typeof data.detail === "string") node("p", data.detail, "refused");
+      if (Array.isArray(data.detail)) data.detail.forEach(d => node("p", d.msg, "refused"));
+      (data.problems || []).forEach(p => node("p", p, "refused"));
+      if (data.understood_as) {
+        node("p", "Understood as patients who:");
+        data.understood_as.forEach(line => node("div", "• " + line));
+        const edit = node("button", "Edit as JSON", "chip");
+        edit.addEventListener("click", () => { show(data.query); tab("json"); });
+      }
+    } catch (error) {
+      out.textContent = "The server did not answer. Is it still running?";
+    } finally { button.disabled = false; }
+  }
+
+  function ask() {
+    if ($("question").value.trim().length < 5) return;
+    send("/ask", JSON.stringify({ question: $("question").value }), $("ask"),
+      "Reading your question (the first one can take a little longer)…");
+  }
+
+  function add(kind, item) {
+    let query;
+    try { query = JSON.parse($("query").value); } catch { query = empty(); }
+    (query[kind] ||= []).push(item);
+    show(query);
+  }
+
+  async function fill(select, grouping, first) {
+    const rows = await (await fetch("/counts/" + grouping)).json();
+    rows.sort((a, b) => a.name.localeCompare(b.name));
+    if (first) select.add(new Option(first, ""));
+    for (const r of rows) {
+      const code = grouping === "drugs" ? "" : ` · ${r.code}`;  // some test names repeat
+      select.add(new Option(`${r.name}${code} (${r.patients_at_least}+)`, r.code));
+    }
+  }
+
+  const examples = {
+    "The research question": "How many patients aged 18 or over when they started metformin, with type 2 diabetes, had at least one HbA1c above 5.7% after their first metformin date?",
+    "Hypertension": "How many patients have hypertension?",
+    "Stroke + clopidogrel": "How many stroke patients are taking clopidogrel?",
+    "One it can't answer": "How many female patients have diabetes?"
+  };
+  for (const [label, text] of Object.entries(examples)) {
+    const b = $("examples").appendChild(document.createElement("button"));
+    b.textContent = label;
+    b.addEventListener("click", () => { $("question").value = text; ask(); });
+  }
+  for (const age of [0, 18, 30, 40, 50, 60, 65, 70, 80]) {
+    $("age").add(new Option(age ? `started at ${age} or over` : "any age", age));
+  }
+  $("tab-english").addEventListener("click", () => tab("english"));
+  $("tab-json").addEventListener("click", () => tab("json"));
+  $("ask").addEventListener("click", ask);
+  $("question").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); }
+  });
+  $("add-diagnosis").addEventListener("click", () => add("diagnoses", $("diagnosis").value));
+  $("add-drug").addEventListener("click",
+    () => add("drugs", { name: $("drug").value, min_age_at_first: Number($("age").value) }));
+  $("add-lab").addEventListener("click", () => {
+    if ($("value").value === "") { $("value").focus(); return; }
+    add("labs", { code: $("lab").value, op: $("op").value, value: Number($("value").value),
+      after_first: $("after").value || null });
+  });
+  $("clear").addEventListener("click", () => { show(empty()); $("result").hidden = true; });
+  $("run").addEventListener("click",
+    () => send("/count", $("query").value, $("run"), "Counting…"));
+
+  show(empty());
+  fill($("diagnosis"), "diagnoses");
+  fill($("drug"), "drugs");
+  fill($("lab"), "labs");
+  fill($("after"), "drugs", "at any time");
+</script>
