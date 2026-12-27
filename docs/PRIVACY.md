@@ -9,7 +9,7 @@
 | Birth date | Dropped. Each record carries the age on its date, 90 meaning 90+ |
 | Death date | Dropped. Only "deceased: yes/no" |
 | Every other date | Shifted 1–365 days into the past, the same for all of one patient's records |
-| Dates after a 90th birthday | Renumbered one day apart, keeping their order, so the record span cannot show "101". The one exception to "same shift for every date" |
+| Dates after a 90th birthday | Renumbered one day apart, keeping their order, so the record span cannot show "101". The one exception to "same shift for every date", so the brief's date-shifting bonus is only partly met |
 | Payer, costs, reason text | Dropped (not needed to count patients) |
 | Text results and test or diagnosis names | Kept only if short, shared by 10+ patients and free of identifiers |
 | Drug names | An ingredient is kept only if 10+ patients take it |
@@ -54,7 +54,7 @@ still check such a number with `minicdp verify`, which labels it as not for rese
   and log every query with who asked.
 
 The guarantee that survives outside knowledge is differential privacy: noise in every count and
-a budget per researcher. I would add it for real data. I left it out because the brief wants an
+a budget per researcher. I would add it before using real patients' records (this data is synthetic). I left it out because the brief wants an
 exact answer.
 
 ## Plain-English questions

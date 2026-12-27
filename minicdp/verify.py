@@ -2,7 +2,8 @@
 
 Clinical trials have a second programmer re-derive results from the written specification.
 This module is that second programmer. It reads the raw CSVs with the standard library and
-shares no code with the pipeline, only the specification (units and ranges in config.py).
+shares no processing code with the pipeline: only the query format, the units and ranges in
+config.py, and the brand-name list.
 It matches drugs by text, never shifts a date and never de-identifies. Agreement means
 normalizing and de-identifying did not move the answer. Disagreement says to look at
 audit_log.csv before trusting either number.
@@ -27,14 +28,30 @@ _OPS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le
 
 
 def _rows(data_dir: Path, name: str) -> Iterator[dict[str, str]]:
-    """Readable single-line rows with the right number of fields."""
+    """Readable rows with the right number of fields.
+
+    The same written rule as the pipeline, in separate code: a quoted field may span lines
+    only if no continuation line could be a row of its own.
+    """
+    consumed: list[str] = []
+
+    def remember(handle):
+        for line in handle:
+            consumed.append(line)
+            yield line
+
     path = data_dir / f"{name}.csv"
     with path.open(newline="", encoding="utf-8-sig", errors="replace") as handle:
-        for row in csv.DictReader(handle):
-            if None not in row and not any(
-                v is None or "\ufffd" in v or "\n" in v or "\r" in v for v in row.values()
-            ):
-                yield {key: value.strip() for key, value in row.items()}
+        reader = csv.reader(remember(handle))
+        header = next(reader, [])
+        consumed.clear()
+        for values in reader:
+            holds_rows = any(line.count(",") >= len(header) - 1 for line in consumed[1:])
+            consumed.clear()
+            if len(values) != len(header) or holds_rows or any("\ufffd" in v for v in values):
+                continue
+            pairs = zip(header, values, strict=True)
+            yield {key: " ".join(value.splitlines()).strip() for key, value in pairs}
 
 
 def _day(text: str) -> date | None:

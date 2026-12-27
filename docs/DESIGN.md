@@ -1,4 +1,4 @@
-# Design, limits and AI log
+# Design, limits and AI log (Gagan)
 
 ## Design
 
@@ -7,60 +7,62 @@
 web page / terminal → JSON query, or plain English → local model → code checks → disclosure guard → count
 ```
 
-- **Raw data never reaches the output folder**: the database is built from de-identified tables only.
-- **Nothing disappears quietly**: each file's lines are all kept or logged with a reason, or the run stops.
-- **One made-up patient ID replaces all identity fields.** Names, addresses and ID numbers are dropped
-  rather than swapped for invented ones. DuckDB and plain SQL; units and ranges in one file; about 25 s.
+- **Nothing disappears quietly**: every line is kept or logged with a reason, or the run stops. The
+  database is built from de-identified tables only.
+- **Patient and encounter IDs become stable made-up keys**; names, addresses and government ID numbers
+  are dropped, not swapped for invented ones. DuckDB and plain SQL, about 25 s.
 
 ## Beyond the brief
 
-- **Double programming** (`minicdp verify`), borrowed from clinical trials: a second implementation
-  reads the raw CSVs, shares only the written specification, and must get the same number.
-- **Plain English, answered locally**: a 4B model in Ollama proposes a query and never sees data.
-  Code looks up names, takes comparisons from the question, and needs **every word** accounted for.
-- **Differencing control that is built, not only described** ([privacy](PRIVACY.md)).
-- Date shifting: one offset per patient, ages computed first, so the answer holds. One exception:
-  days after a 90th birthday are renumbered (525 patients, counted in the report).
+- **Double programming** (`minicdp verify`), borrowed from clinical trials: separate code reads the raw
+  CSVs and must get the same number. It shares the query format, unit ranges and brand-name list.
+- **Plain English, locally**: a 4B model in Ollama proposes a query and never sees data; code looks up
+  names and needs **every word** accounted for. Differencing control is built ([privacy](PRIVACY.md)).
 
 ## Limits
 
-- **The differencing rule is strict.** Of 15 large queries asked in random order after the research
-  question, 80% were still answered second, 40% third, 20% fourth. A pairwise rule refused none but
-  misses four-query attacks.
-- Drug names come from description text and a brand table, not RxNorm; unusual combinations are missed.
-  Two swapped units are repaired by rules written for those tests.
-- Pseudonymised, not anonymous. Screening knows the names, IDs and street addresses in `patients.csv`,
-  not a city or ZIP inside free text, nor anyone else. 7 very old patients can still read as 92–93.
-- Text results (such as smoking status) cannot be queried by value. The model can misread a question.
-- One machine, no login. Windows Smart App Control can block DuckDB (see README).
+- **The date-shifting bonus is only partly met**: days after a 90th birthday are also renumbered (525
+  patients, 269,004 rows) so record spans do not reveal ages over 89. The research answer is unchanged.
+- **The differencing rule is strict**: of 15 large queries in random order after the research question,
+  80% were still answered second, 40% third, 20% fourth. Pairwise refused none but misses 4-query attacks.
+- Pseudonymised, not anonymous. Screening knows names, IDs and street addresses from `patients.csv`, not
+  city or ZIP in free text. 7 very old patients can still read as 92–93.
+- Drug names come from description text and a brand table, not RxNorm. Plain English only ANDs
+  diagnoses, drugs, lab thresholds and age at first dose, and can misread. Text results are not queryable.
+- Multi-line fields are judged by comma count, a heuristic: a damaged short line swallowed by stray
+  quotes is accepted (only flagged `row.multiline`), a comma-rich genuine value is rejected, and stray
+  quotes in different columns stop the run.
 
 ## Left out, and why
 
-Cloud hosting and hosted model APIs (everything stays on one machine), login and rate limits,
-differential privacy (answers stop being exact), statistics other than counts, RxNorm lookup.
+Cloud hosting, hosted model APIs, login and rate limits: it runs on one machine and data stays there.
+Differential privacy: answers stop being exact. Other statistics: the brief asks for counts. RxNorm
+lookup: needs an outside vocabulary.
 
 ## AI log
 
 **Used for:** Claude Code (Anthropic) profiled the data and wrote the code, tests and documents;
 separate AI agents attacked and audited it. At run time `qwen3` 4B (local) only reads questions.
+The committed `demo/demo.mp4` is a captioned replay of actual terminal output, made by Claude Code.
+Gagan later recorded and edited a demo with Skydive, narrated by Microsoft Clipchamp text-to-speech.
 
 | What AI got wrong | Found by | Fix |
 |---|---|---|
-| First differencing rule refused the research question | Real data | Release history |
+| First differencing rule refused the research question | Full-data run | Release history |
 | Comparing pairs only: four queries exposed 3 people | Review | Stricter cell rule (see limits) |
-| Stray quotes and mixed line endings lost rows silently, twice | Attack script, audit | Lines checked against the file; multi-line rows rejected |
+| Stray quotes lost rows silently; the first fix rejected valid multi-line fields | Audit, review | Lines counted; comma-count check (see limits) |
 | `O'Brien`, dashless SSNs and notes got through while docs said checked | Review, audit | Stricter matching; claims narrowed |
 | `Metformin HCl`, brand packs, blank drug names gave wrong or unmatched counts | Review, audit | Suffixes; shared brand list; name from code |
-| Odd input crashed the run or API, or a refusal looked like failure | Review, audit | Fixed with tests |
-| Report hid rules that matched nothing; a 1-character key was accepted | Audit | Fixed with tests |
+| Mixed line endings and odd input crashed things; report hid zero counts; a 1-character key passed | Review, audit | Fixed with tests |
 | Plain English dropped "children", "after", "more than once" | Test questions, audit | Refuse what is not understood |
-| Pinned versions had no Python 3.15 build; Windows line endings broke WSL | Author's run | Pins removed; `.gitattributes`; `run.py` |
+| Pinned versions had no Python 3.15 build; Windows line endings broke WSL | Gagan's run | Pins removed; `.gitattributes`; `run.py` |
 
-**Author's decisions:** keep everything local (no hosted model API, no deployment); offer plain
+**Gagan's decisions:** keep everything local (no hosted model API, no deployment); offer plain
 English and JSON queries from a web page.
 
-**Rejected:** converting units by label (corrupts 12,773 values); recomputing age from shifted
-dates; hard-coding metformin's code; free-form SQL.
+**Rejected:** converting units by label; recomputing age from shifted dates; hard-coding metformin's
+code; free-form SQL.
 
-**Data:** the SharePoint link was blocked where the code was written, so development used MITRE's
-public copy (all four row counts match). The author's local run also gave 66 from both implementations.
+**Data:** all patients are synthetic. The official link was blocked where the code was written, so
+development used MITRE's public copy (row counts match). Gagan reports that the official ZIP has
+the same SHA-256 as the public ZIP used for the demo, and that a local run gave 66 both ways.

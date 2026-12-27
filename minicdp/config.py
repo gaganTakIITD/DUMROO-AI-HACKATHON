@@ -122,10 +122,14 @@ RULES: dict[str, tuple[str, str]] = {
     "row.identifier_in_code": ("reject", "Code or numeric value is a patient identifier"),
     "row.malformed": ("reject", "Wrong number of columns or unreadable text"),
     "row.empty_line": ("remove", "Empty line"),
-    "row.multiline": ("reject", "A quoted field spans lines, usually because of a stray quote"),
+    "row.multiline": ("flag", "Line of a quoted field that spans lines; read as one row"),
+    "row.swallowed": (
+        "reject",
+        "A quoted field holds whole rows, usually because of a stray quote",
+    ),
     "row.duplicate": ("remove", "Exact repeat of an earlier row"),
     "row.blank_patient": ("reject", "No patient on the row"),
-    "row.unknown_patient": ("reject", "Patient is not in patients.csv"),
+    "row.unknown_patient": ("reject", "No usable row for this patient in patients.csv"),
     "row.rejected_patient": ("reject", "Patient's own row was rejected"),
     "row.bad_code": ("reject", "Code blank or not shaped like a code"),
     "row.bad_date": ("reject", "Date blank or not a real calendar date"),
@@ -158,7 +162,7 @@ FILES = ("patients", "conditions", "medications", "observations")
 
 def files_for(rule: str) -> tuple[str, ...]:
     """The files a rule is applied to, so the report can show "0 rows" as well as counts."""
-    if rule in ("row.malformed", "row.empty_line"):
+    if rule in ("row.malformed", "row.empty_line", "row.multiline", "row.swallowed"):
         return FILES
     events = FILES[1:]
     return {

@@ -1,14 +1,18 @@
 """Defects found in the pre-submission audit, and guards around the fixes."""
 
 import json
+import random
+from collections import Counter
 
+import duckdb
 import pytest
 from conftest import AS_OF, T2D, standard
 from fastapi.testclient import TestClient
 
-from minicdp import clean, config
+from minicdp import clean, config, ingest
 from minicdp.api import create_app
 from minicdp.cli import main
+from minicdp.ingest import InputError
 from minicdp.language import Catalogue, NotUnderstood, interpret
 from minicdp.pipeline import DATABASE, AccountingError
 from minicdp.query import CohortQuery, count_patients, counts_by
@@ -98,7 +102,7 @@ def test_two_stray_quotes_cannot_swallow_rows_unnoticed(make_build, tmp_path):
 
     built = make_build(folder)
 
-    assert [n for _, n, rule in built.audit() if rule == "row.multiline"] == list(range(4, 24))
+    assert [n for _, n, rule in built.audit() if rule == "row.swallowed"] == list(range(4, 24))
     assert built.report["tables"]["observations"] == {"read": 55, "kept": 35, "dropped": 20}
 
 
@@ -243,6 +247,11 @@ def test_broken_values_get_a_422_not_a_500(make_build, tmp_path, body):
     assert reply.status_code == 422
 
 
+def answer(built):
+    with built.connect() as con:
+        return count_patients(con, QUESTION, built.ledger(con))
+
+
 def test_only_tests_that_can_be_compared_are_offered(make_build, tmp_path):
     folder = standard(tmp_path / "data")
     for row in folder.rows["patients"][:12]:
@@ -250,3 +259,87 @@ def test_only_tests_that_can_be_compared_are_offered(make_build, tmp_path):
     built = make_build(folder)
     with built.connect() as con:
         assert [r["code"] for r in counts_by(con, "labs")] == ["4548-4"]
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "value"),
+    [
+        ("patients", "ADDRESS", "1 Imaginary Street\nFlat 2, Block C"),
+        ("observations", "DESCRIPTION", "Hemoglobin\nA1c"),
+        ("medications", "DESCRIPTION", "24 HR Metformin hydrochloride 500 MG\nOral Tablet"),
+        ("conditions", "DESCRIPTION", "Diabetes\n\nmellitus"),  # last column, with a blank line
+    ],
+)
+def test_a_validly_quoted_line_break_is_read_as_one_row(make_build, tmp_path, table, column, value):
+    folder = standard(tmp_path / "data")
+    folder.rows[table][0][column] = value
+    built = make_build(folder)
+    extra = value.count("\n")
+
+    assert answer(built) == independent_count(built.data, QUESTION, AS_OF) == 25
+    assert [n for f, n, rule in built.audit() if rule == "row.multiline"] == list(
+        range(2, 3 + extra)
+    )  # every line it covers is in the audit
+    totals = built.report["tables"][table]
+    assert (totals["read"], totals["dropped"]) == (len(folder.rows[table]), 0)
+
+
+def test_a_line_break_that_looks_like_rows_is_rejected_and_reported(make_build, tmp_path):
+    """The remaining limit: a continuation line with as many commas as a row."""
+    folder = standard(tmp_path / "data")
+    folder.rows["patients"][0]["ADDRESS"] = "1 Imaginary Street\n" + "a," * 20
+    built = make_build(folder)
+    counts = {(r["source"], r["rule"]): r["rows"] for r in built.report["rules"]}
+
+    assert counts["patients", "row.swallowed"] == 2
+    assert counts["observations", "row.unknown_patient"] == 1  # their records go too
+    assert answer(built) == independent_count(built.data, QUESTION, AS_OF) == 24
+
+
+def test_adjacent_stray_quotes_around_rows_with_blank_dates_are_caught(make_build, tmp_path):
+    folder = standard(tmp_path / "data")
+    for row in folder.rows["observations"][2:5]:
+        row["DATE"] = ""
+    lines = folder.write().joinpath("observations.csv").read_text(encoding="utf-8").splitlines()
+    lines[3] = lines[3].replace("Hemoglobin A1c", '"Hemoglobin A1c')
+    lines[4] = lines[4].replace("Hemoglobin A1c", 'Hemoglobin A1c"')
+    built = make_build(_edit(folder, "observations", lambda _: "\n".join(lines) + "\n"))
+
+    assert [n for _, n, rule in built.audit() if rule == "row.swallowed"] == [4, 5]
+
+
+def test_random_stray_quotes_never_make_a_row_vanish(tmp_path):
+    """300 randomly damaged files: every full line is loaded or logged, or the load stops."""
+    data = standard(tmp_path / "data").write()
+    path = data / "observations.csv"
+    lines = path.read_bytes().split(b"\r\n")
+    commas = lines[0].count(b",")
+    random_ = random.Random(2026)
+    outcomes = Counter()
+    for trial in range(300):
+        damaged = list(lines)
+        for _ in range(random_.choice((1, 2, 2, 3))):
+            row = random_.randrange(1, len(damaged) - 1)
+            fields = damaged[row].split(b",")
+            field = random_.randrange(len(fields))
+            fields[field] = random_.choice((b'"' + fields[field], fields[field] + b'"'))
+            damaged[row] = b",".join(fields)
+        path.write_bytes(b"\r\n".join(damaged))
+        con = duckdb.connect()
+        con.execute("CREATE TABLE audit (source VARCHAR, line BIGINT, rule VARCHAR)")
+        try:
+            ingest.load(con, data, tmp_path)
+        except InputError:
+            outcomes["stopped"] += 1
+            continue
+        loaded = {n for (n,) in con.execute("SELECT line FROM raw_observations").fetchall()}
+        audit = set(
+            con.execute("SELECT line, rule FROM audit WHERE source = 'observations'").fetchall()
+        )
+        rejected = {n for n, rule in audit if rule != "row.multiline"}
+        for number, text in enumerate(damaged[1:-1], start=2):
+            if number not in loaded and number not in rejected:
+                assert text.count(b",") < commas, f"trial {trial}: line {number} vanished"
+                assert (number, "row.multiline") in audit, f"trial {trial}: line {number} unlogged"
+        outcomes["loaded"] += 1
+    assert outcomes["loaded"] and outcomes["stopped"]

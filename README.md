@@ -1,6 +1,8 @@
 # Mini Clinical Data Platform
 
-Turns four raw patient CSVs into one private, queryable dataset. Dumroo Hackathon 2026, Problem 3.
+Turns four raw CSVs of synthetic patient records into one private, queryable dataset. Dumroo Hackathon 2026, Problem 3.
+
+By Gagan, built with Claude Code; see the [AI log](docs/DESIGN.md#ai-log).
 
 ## Run it
 
@@ -13,14 +15,14 @@ python run.py /path/to/coherent-clinical-data-csv   # any system, including Wind
 
 The first run creates `.venv` and installs three libraries (DuckDB, FastAPI, Uvicorn). It then
 builds the dataset, answers the research question, and re-derives the answer from the raw files
-with separate code. About 20 seconds on 1.9 million rows. Any folder with the same layout works.
+with separate code. About 25 seconds on 1.9 million rows. Any folder with the same layout works.
 
 Exit code 0 means the run succeeded (a refused small count is a success), 1 that the two
 implementations disagree, 2 that the input could not be used. On Windows the commands below are
 under `.venv\Scripts\` instead of `.venv/bin/`.
 
-If Windows says "An Application Control policy has blocked this file" (Smart App Control rejects
-new, unsigned libraries), install Python 3.13 and use older releases of the two compiled ones:
+If Windows Smart App Control blocks a library ("An Application Control policy has blocked this
+file"), use Python 3.13 with older releases of the two compiled ones:
 
 ```powershell
 winget install -e --id Python.Python.3.13      # then open a new PowerShell window
@@ -42,46 +44,46 @@ If it is still blocked, run it in WSL (Linux inside Windows) with `./run.sh`.
 | `query_history.txt` | Patient groups already released (see [privacy](docs/PRIVACY.md)) |
 
 `.secrets/pseudonym.key` is created on first run. It drives the made-up IDs and date shifts: keep
-it to get the same IDs next time, and never give it to researchers (or set `MINICDP_KEY`).
+it to get the same IDs next time, and never give it to researchers. Or set `MINICDP_KEY` (32 or more
+characters).
 
-## Ask in plain English
+## Ask in plain English (optional)
 
-A small model running on your own computer (through [Ollama](https://ollama.com/download))
-turns a sentence into a query. Install Ollama once, then:
+A local model in [Ollama](https://ollama.com/download) turns a sentence into a query. JSON queries
+work without it.
 
 ```sh
 ollama pull qwen3:4b-instruct-2507-q4_K_M          # 2.5 GB, once
-.venv/bin/minicdp serve                            # open http://127.0.0.1:8000 and type
+.venv/bin/minicdp serve                            # http://127.0.0.1:8000
 .venv/bin/minicdp question "How many stroke patients are taking clopidogrel?"
 ```
 
-The page has two tabs: **Plain English**, and **Build a query** (dropdowns that write the JSON,
-which you can edit). The terminal command needs no page. JSON queries work without Ollama.
-The dropdowns and example buttons are built from the loaded data, so they fit any folder with
-the same layout.
+The page also builds JSON queries from dropdowns filled from the loaded data.
 
-The model only proposes a query; plain code decides ([`language.py`](minicdp/language.py)):
+The model only proposes; [`language.py`](minicdp/language.py) decides:
 
-- It sees the sentence only. No patient data, codes or results ever reach it.
-- Names are looked up in the dataset's catalogue, not taken from the model.
-- **Every word must be accounted for**: a term that made it into the query, a number that was
-  used, or ordinary filler. "female", "not", "children" or "from Boston" get a refusal, never a
-  silently broader answer.
-- The reading is shown back, and the same refusal rules apply to the count.
+- The model sees the sentence only, never patient data, codes or results.
+- Names are looked up in the dataset's catalogue.
+- Every word must be accounted for. "female", "not", "children" or "from Boston" get a refusal,
+  never a silently broader answer.
+- The reading is shown back, and the count obeys the same refusal rules.
 
-`MINICDP_MODEL` picks another Ollama model; `OLLAMA_HOST` another address (questions are sent
-there, so keep it local).
+**Limits:** counts only, over diagnoses, drugs, lab thresholds and age at first dose, joined by
+"and". No "or", "not", sex, race, time windows, averages or text results. The model can misread, so
+check the reading it shows. Tested only on Linux with 4 CPU cores.
 
-**How the model was chosen** (`evals/run_eval.py`, run once for each question file in `evals/`:
-56 questions, 4 CPU cores):
+`MINICDP_MODEL` picks another model and `OLLAMA_HOST` another address. Questions are sent there, so
+keep it local.
 
-| Model | Answered correctly | Refused when it should | Wrong answers | Typical wait |
+**Model choice** (`evals/run_eval.py` on the 56 questions in `evals/`):
+
+| Model | Answered correctly | Refused when it should | Wrong answers | Median wait |
 |---|---:|---:|---:|---:|
-| `qwen3:4b-instruct` (default) | 30 of 32 | 24 of 24 | 0 | 6 s |
-| `gemma4:e2b` | 30 of 32 | 24 of 24 | 0 | 4 s |
+| `qwen3:4b-instruct` (default) | 30 of 32 | 24 of 24 | 0 | 7–13 s |
+| `gemma4:e2b` | 30 of 32 | 24 of 24 | 0 | 4–7 s |
 
-The checks were tightened after seeing many of these questions, so expect more "please reword"
-replies on new phrasing than the table suggests.
+Waits are per question file, on 4 CPU cores with tests also running. The checks were tightened after
+seeing many of these questions, so expect more "please reword" replies on new phrasing.
 
 ## Ask with JSON
 
@@ -114,7 +116,7 @@ Nothing returns a row, and there is no free-form SQL.
 ## Break it
 
 ```sh
-.venv/bin/python demo/break_it.py --data DIR     # 13 bad inputs and 6 hostile queries
+.venv/bin/python demo/break_it.py --data DIR     # 13 bad rows, 5 hostile queries, 3 control checks
 .venv/bin/pip install -e '.[dev]' && .venv/bin/pytest
 ./demo/demo.sh DIR                               # the whole demo, including the HTTP API
 ```
@@ -140,15 +142,26 @@ read, 1,479,160 kept.
 | Blank `STOP`, `ENCOUNTER`, `DEATHDATE` | Meaningful (ongoing, no visit, alive), so kept | — |
 | Timestamps → calendar date as written | One date format | 1,851,619 |
 | Drug descriptions → generic names | 164 descriptions into 97 names | 370,795 |
-| Renumber days after a 90th birthday | A 100-year record span would show the age. This is the one place dates move by more than the patient's offset | 269,004 (525 patients) |
+| Renumber days after a 90th birthday | A 100-year record span would show the age. These dates move by more than the patient's one offset, so the date-shifting bonus is only partly met | 269,004 (525 patients) |
 
-Also enforced, with nothing to catch in the supplied data: blank or impossible dates, dates
-before birth, in the future or more than a year after death, unknown or blank patient, blank or
-non-numeric results, unknown units, impossible values, bad codes, identifiers typed into a code or
-value, impossible future death or stop dates, malformed or empty lines, rows joined together by
-stray quotes, missing or repeated columns. A medication row with no name takes it from other rows
-with the same code; one with no code is kept if its name says which drug it is. Units, ranges and thresholds live in
-[`minicdp/config.py`](minicdp/config.py).
+Also enforced, with nothing to catch in the supplied data: blank, impossible, pre-birth, future or
+long-after-death dates; impossible death or stop dates; unknown or blank patient; blank, non-numeric
+or impossible results; unknown units; bad codes; identifiers typed into a code or value; malformed
+and empty lines; missing or repeated columns. A medication row with no name takes it from rows with
+the same code; one with no code is kept if its name says which drug it is. Units, ranges and
+thresholds are in [`minicdp/config.py`](minicdp/config.py).
+
+**Quoted fields that span lines** are judged by a heuristic, because two stray quotes look like a
+genuine line break. If a continuation line has as many commas as a whole row, every line of the
+record is rejected (`row.swallowed`). Otherwise it is read as one row and every line is flagged
+(`row.multiline`). It can be wrong both ways:
+
+- A damaged, short line swallowed by quotes is accepted into a text field; the flag is the only trace.
+- A genuine value that is that comma-rich, or that breaks in the first column, is rejected.
+
+Stray quotes in different columns stop the run. A rejected patient row takes that patient's records
+with it. `verify` uses the same rule, so `MATCH` cannot reveal these mistakes: check the
+`row.multiline` entries on a new folder. The supplied files have no quoted fields.
 
 Dates are stored as `YYYY-MM-DD`, using the calendar date as written. Drugs are stored as generic
 ingredient names. Each lab test has one unit.
@@ -167,7 +180,7 @@ ingredient names. Each lab test has one unit.
 | `query.py` | Query model, counting, disclosure control |
 | `api.py`, `cli.py` | Front ends |
 | `verify.py` | Independent re-derivation of an answer |
-| `../run.py` | The one command: install, build, answer, check |
+| `run.py` (project root) | The one command: install, build, answer, check |
 
 Design, limits and AI log, on one page: [docs/DESIGN.md](docs/DESIGN.md) ([PDF](docs/DESIGN.pdf)).
 Demo video (54 s): [demo/demo.mp4](demo/demo.mp4).

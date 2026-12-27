@@ -404,7 +404,8 @@ def _report(con: duckdb.DuckDBPyConnection, loaded: ingest.Loaded, as_of: date) 
         )
         kept = count(f"SELECT count(*) FROM clean_{source}")
         # Counted from the file itself, not from kept + dropped, so a lost row shows up.
-        read = loaded.data_lines[source]
+        # A row whose quoted field spans lines is one row.
+        read = loaded.data_lines[source] - loaded.continuation[source]
         if read != kept + dropped:
             raise AccountingError(
                 f"{source}.csv: {read} rows read, but {kept} kept and {dropped} logged as "

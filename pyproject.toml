@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "minicdp"
 version = "1.0.0"
 description = "Mini clinical data platform: raw patient CSVs to a private, queryable dataset"
+authors = [{ name = "Gagan" }]
 requires-python = ">=3.10"
 dependencies = ["duckdb>=1.1", "fastapi>=0.110", "uvicorn>=0.29"]
 

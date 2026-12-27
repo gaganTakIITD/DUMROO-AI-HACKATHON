@@ -26,6 +26,7 @@ class Loaded:
     # Rejected patient lines: they may hold names and IDs that must still be screened for.
     rejected_patient_lines: list[str] = field(default_factory=list)
     data_lines: dict[str, int] = field(default_factory=dict)  # lines after each header
+    continuation: dict[str, int] = field(default_factory=dict)  # extra lines of accepted rows
 
 
 def quote(name: str) -> str:
@@ -77,19 +78,30 @@ def prepare(path: Path, scratch: Path) -> tuple[Path, int, set[int]]:
     return path, total, empty
 
 
-def record_starts(path: Path) -> list[tuple[int, bool]]:
-    """(first line, is empty) of each record after the header.
+def record_spans(path: Path, width: int) -> list[tuple[int, int, bool, bool]]:
+    """(first line, last line, is empty, holds rows) of each record after the header.
 
-    Only needed when a quoted field spans several lines, so record 5 is no longer line 5.
+    "Holds rows": a continuation line has enough commas to be a row, as when two stray quotes
+    swallow rows. A heuristic, not a proof: a short damaged line looks like a genuine line break,
+    and a comma-rich genuine value looks like a row.
     """
-    csv.field_size_limit(100_000_000)
+    consumed: list[str] = []
+
+    def remember(handle):
+        for line in handle:
+            consumed.append(line)
+            yield line
+
     with path.open(newline="", encoding="utf-8-sig", errors="replace") as handle:
-        reader = csv.reader(handle)
+        reader = csv.reader(remember(handle))
         next(reader, None)
         records, start = [], reader.line_num + 1
+        consumed.clear()
         for row in reader:
-            records.append((start, not row))
+            holds_rows = any(line.count(",") >= width - 1 for line in consumed[1:])
+            records.append((start, reader.line_num, not row, holds_rows))
             start = reader.line_num + 1
+            consumed.clear()
     return records
 
 
@@ -127,16 +139,21 @@ def _load_table(
 
     # Every line must be a header, a kept row, a rejected row, empty, or part of a field.
     # The reader numbers records; that equals the line number unless a field spans lines.
-    starts = record_starts(path) if inside_fields else None
-    if starts is not None:
-        empty = {number for number, (_, is_empty) in enumerate(starts, start=2) if is_empty}
+    spans = record_spans(path, len(header)) if inside_fields else []
+    if spans:
+        empty = {number for number, span in enumerate(spans, start=2) if span[2]}
+        if len(spans) != good + len(rejected) + len(empty):
+            raise InputError(
+                f"{table}.csv: the file cannot be split into rows reliably (check for stray "
+                "quotes). Nothing was published."
+            )
     unexplained = total - 1 - good - len(rejected) - len(empty) - inside_fields
     if unexplained:
         raise InputError(
             f"{table}.csv: {unexplained} line(s) cannot be accounted for, most likely an "
             "unbalanced quote swallowing later lines. Nothing was published."
         )
-    line_of = {n: start for n, (start, _) in enumerate(starts or [], start=2)}
+    line_of = {number: span[0] for number, span in enumerate(spans, start=2)}
     for rule, numbers in (("row.malformed", rejected), ("row.empty_line", empty)):
         insert_rows(con, "audit", [(table, line_of.get(n, n), rule) for n in sorted(numbers)])
 
@@ -168,35 +185,58 @@ def _load_table(
         ORDER BY line
         """
     )
-    _reject_multiline(con, table, loaded)
+    _resolve_spanning(con, table, spans, loaded)
     for leftover in ("stage", "skipped", "translate", "whole"):
         con.execute(f"DROP TABLE {leftover}")
 
 
-def _reject_multiline(con: duckdb.DuckDBPyConnection, table: str, loaded: Loaded) -> None:
-    """Keep single-line records; reject the rest and log each line they cover.
+def _resolve_spanning(
+    con: duckdb.DuckDBPyConnection,
+    table: str,
+    spans: list[tuple[int, int, bool, bool]],
+    loaded: Loaded,
+) -> None:
+    """Accept a spanning record, or reject all its lines if one looks like a row (record_spans).
 
-    Two stray quotes make the reader swallow every row between them into one field. Such a
-    record looks well formed, so no record that spans lines can be trusted.
+    Accepted records have line breaks turned into spaces and every line flagged for review.
     """
-    spanning = con.execute("SELECT line, _breaks FROM whole WHERE _breaks > 0").fetchall()
-    insert_rows(
-        con,
-        "audit",
-        [
-            (table, line + i, "row.multiline")
-            for line, breaks in spanning
-            for i in range(breaks + 1)
-        ],
-    )
-    if table == "patients" and spanning:
-        columns = ", ".join(quote(c) for c in (*REQUIRED_COLUMNS[table], EXTRA))
-        rows = con.execute(f"SELECT concat_ws(',', {columns}) FROM whole WHERE _breaks > 0")
-        loaded.rejected_patient_lines += [text for (text,) in rows.fetchall()]
+    known = {first: (last, holds_rows) for first, last, _, holds_rows in spans}
+    accepted: list[tuple[int, int]] = []
+    rejected: list[tuple[int, int]] = []
+    for line, breaks in con.execute("SELECT line, _breaks FROM whole WHERE _breaks > 0").fetchall():
+        last, holds_rows = known.get(line, (None, True))
+        if last != line + breaks:
+            raise InputError(
+                f"{table}.csv: the two CSV readers disagree near line {line}. "
+                "Nothing was published."
+            )
+        (rejected if holds_rows else accepted).append((line, breaks))
+
+    for rule, records in (("row.multiline", accepted), ("row.swallowed", rejected)):
+        lines = [(table, line + i, rule) for line, breaks in records for i in range(breaks + 1)]
+        insert_rows(con, "audit", lines)
+    loaded.continuation[table] = sum(breaks for _, breaks in accepted)
+
+    columns = [quote(c) for c in (*REQUIRED_COLUMNS[table], EXTRA)]
+    con.execute("CREATE OR REPLACE TABLE dropped_lines (line BIGINT)")
+    insert_rows(con, "dropped_lines", [(line,) for line, _ in rejected])
+    if table == "patients" and rejected:
+        texts = con.execute(
+            f"SELECT concat_ws(',', {', '.join(columns)}) FROM whole "
+            "WHERE line IN (SELECT line FROM dropped_lines)"
+        ).fetchall()
+        loaded.rejected_patient_lines += [text for (text,) in texts]
+    if accepted:
+        joined = ", ".join(
+            f"nullif(trim(regexp_replace({c}, '\\r\\n|\\r|\\n', ' ', 'g')), '') AS {c}"
+            for c in columns
+        )
+        con.execute(f"CREATE OR REPLACE TABLE whole AS SELECT line, {joined}, _breaks FROM whole")
     con.execute(
         f"CREATE TABLE raw_{table} AS SELECT * EXCLUDE (_breaks) FROM whole "
-        "WHERE _breaks = 0 ORDER BY line"
+        "WHERE line NOT IN (SELECT line FROM dropped_lines) ORDER BY line"
     )
+    con.execute("DROP TABLE dropped_lines")
 
 
 def load(con: duckdb.DuckDBPyConnection, data_dir: Path, scratch: Path) -> Loaded:
