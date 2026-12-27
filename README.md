@@ -17,6 +17,18 @@ with separate code. About 20 seconds on 1.9 million rows. Any folder with the sa
 On Windows: `python -m venv .venv`, `.venv\Scripts\pip install -e .`, then
 `.venv\Scripts\minicdp run --data DIR`.
 
+If Windows says "An Application Control policy has blocked this file" (Smart App Control rejects
+new, unsigned libraries), install Python 3.13 and use older releases of the two compiled ones:
+
+```powershell
+winget install -e --id Python.Python.3.13      # then open a new PowerShell window
+py -3.13 -m venv .venv313
+.venv313\Scripts\pip install -e . "duckdb==1.4.3" "pydantic==2.12.5"
+.venv313\Scripts\minicdp run --data DIR
+```
+
+If it is still blocked, run it in WSL (Linux inside Windows) with `./run.sh`.
+
 **Answer on the supplied data: 66 patients.**
 
 | Output in `out/` | What it is |

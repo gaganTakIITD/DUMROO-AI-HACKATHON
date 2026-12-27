@@ -7,9 +7,7 @@ name = "minicdp"
 version = "1.0.0"
 description = "Mini clinical data platform: raw patient CSVs to a private, queryable dataset"
 requires-python = ">=3.10"
-# DuckDB and pydantic ship compiled files. Pin releases that have been out for a while:
-# Windows Smart App Control blocks brand-new ones it has not yet seen widely.
-dependencies = ["duckdb==1.4.3", "pydantic==2.12.5", "fastapi>=0.110", "uvicorn>=0.29"]
+dependencies = ["duckdb>=1.1", "fastapi>=0.110", "uvicorn>=0.29"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.5", "mypy>=1.10"]
