@@ -62,7 +62,8 @@ The page also builds JSON queries from dropdowns filled from the loaded data.
 
 The model only proposes; [`language.py`](minicdp/language.py) decides:
 
-- The model sees the sentence only, never patient data, codes or results.
+- Ollama receives the question, fixed instructions and a JSON schema, never patient rows, codes or
+  counts.
 - Names are looked up in the dataset's catalogue.
 - Every word must be accounted for. "female", "not", "children" or "from Boston" get a refusal,
   never a silently broader answer.
